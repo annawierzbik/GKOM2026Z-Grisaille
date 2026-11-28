@@ -8,6 +8,8 @@ Team:
 
 This repository holds the finished levels, assets, characters and UI. Everything is in English: in-game text, file names, and object names and custom properties inside the `.glb` files.
 
+Using AI coding agents? See [`AGENTS.md`](AGENTS.md).
+
 ## Cloning
 
 The repository is about 670 MB of plain git, without LFS, so the first clone takes a while. After that, use `git pull`:
@@ -44,7 +46,7 @@ Levels:
 - `SPAWN`, `CHECKPOINT_n`, `TRIGGER_*`, `LADY_PATROL_n`, `LADY_LURE`: empty marker objects.
 - `LIGHT_*`: light markers.
 
-State variants of objects, for example `F_forge_shutters_open` or `L3_willow_upright`, sit outside the map at x ≈ −200 and are swapped in from code.
+State variants of objects, for example `F_forge_shutters_open` or `L3_willow_upright`, sit outside the map at x ≈ −200 with `variant: true` and `variant_of: <base object>`. Swap them in from code at the base object's transform. See `AGENTS.md` for all the ways states are handled.
 
 ### Custom properties
 
@@ -58,6 +60,8 @@ They are stored in glTF `extras` and read in Assimp through `aiNode::mMetaData`.
 | `state` | initial state: `sketch`, `grey`, `closed`, `lit`, `broken`, `full`/`empty`, … |
 | `accepts`, `effect`, `opens`, `correct_color`, `owner`, `start_direction`, `rotation`, `order` | puzzle logic, described in `docs/level_design.md` |
 | `open_variant`, `variants` | names of the variant objects to swap in |
+| `variant`, `variant_of` | on variant prefabs: the object they replace |
+| `visible_at_start` | `false` = hidden until triggered |
 | `collision` | on `COL_*` meshes |
 | `glow` | on `*_glow` hull meshes (inverted-hull glow around colour sources) |
 | `note_screen` | path to the readable note image in `UI/notes/` |
