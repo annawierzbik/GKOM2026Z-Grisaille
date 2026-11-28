@@ -27,7 +27,7 @@ git clone https://github.com/annawierzbik/GKOM2026Z-Grisaille.git
 | `assets/` | libraries of individual models (older sets; the current versions are inside the levels) |
 | `UI/` | HUD, palette, pipettes, the Lady's eye, menu, transition screens, readable notes, fonts, and `story/` with the prologue and epilogue slides (play order in `story/order.txt`). **Read `UI/README.txt` first** |
 | `textures/` | `grass.png`, `water.png` |
-| `docs/` | `story.md`: premise, characters, prologue/epilogue dialogue and story beats; `level_design.md`: the puzzles, interactive objects and the Lady's behaviour (this one is authoritative for gameplay); `world_palette.png` |
+| `docs/` | `ingame_text.md`: tutorial cards, Lucienne's lines and interaction prompts with their triggers; `story.md`: premise, characters, prologue/epilogue dialogue and story beats; `level_design.md`: the puzzles, interactive objects and the Lady's behaviour (this one is authoritative for gameplay); `world_palette.png` |
 | `previews/` | preview renders from Blender |
 
 Levels:

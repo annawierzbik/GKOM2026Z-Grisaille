@@ -14,6 +14,7 @@ This repository holds the **art and design**: levels, characters, UI and documen
 |---|---|
 | `docs/level_design.md` | **The gameplay spec.** Every puzzle step, interactive object, state, colour rule and the Lady's state machine. Treat it as the source of truth for game logic. |
 | `docs/story.md` | Premise, characters, prologue/epilogue dialogue, story beats per level. |
+| `docs/ingame_text.md` | Every tutorial card, Lucienne's barks and interaction prompts, with the trigger or object that shows them. |
 | `README.md` | Folder structure, object naming, custom properties. |
 | `UI/README.txt` | Every UI image, its size, slot coordinates, transition-screen and note-screen layout. |
 
