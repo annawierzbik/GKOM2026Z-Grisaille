@@ -1,0 +1,4 @@
+mixing_tray.png 480x180 px
+Input 1: (79,39) r27
+Input 2: (79,102) r26
+Result: (368,67) r68

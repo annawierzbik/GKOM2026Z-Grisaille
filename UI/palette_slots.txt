@@ -1,0 +1,4 @@
+palette.png 660x460 px
+Collected-colour slots (centre, radius): (171,136) r54; (337,106) r54; (499,140) r54
+Permanent colours (small): (541,291) r36; (428,360) r36; (304,380) r36
+Scale the paint blob paint_*.png (160x160) to the slot diameter (the blob fills ~94% of its square).
