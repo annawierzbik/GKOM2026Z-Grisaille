@@ -34,3 +34,9 @@ FONTS (SIL Open Font License, free to use in the game)
 - im-fell-english.ttf - alternative old-style font
 
 _mockup_*.png - layout mockups (HUD, menu, note), not for the game.
+
+STORY SLIDES (prologue and epilogue)
+- story/prologue_NNx.jpg, story/epilogue_NNx.jpg (1920x1080) - full-screen story slides with the text already on them; one line of dialogue or narration per slide
+- show them in the order listed in story/order.txt (file, speaker or "narration", text); advance on click / Space / Enter
+- the number is the frame, the letter is the line on that frame (e.g. prologue_05a..05d share one image) - a short crossfade between different frames, an instant cut or a quick text fade between letters of the same frame
+- prologue plays before L1; the epilogue plays after the finale and ends with epilogue_09_credits.jpg

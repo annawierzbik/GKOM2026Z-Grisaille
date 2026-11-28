@@ -1,0 +1,46 @@
+prologue_01a.jpg	narration	Night. The king has commissioned from Lucienne a view of his kingdom for the anniversary of his coronation. The deadline is approaching.
+prologue_01b.jpg	narration	A studio in the castle tower, full of unfinished canvases turned to face the wall.
+prologue_02a.jpg	narration	In the place of honour hangs Lucienne's most famous painting: the self-portrait that opened her way to the royal court.
+prologue_02b.jpg	narration	It is her, but perfect: flawless proportions, not a single mistake, and the scar on her cheek hidden under a layer of paint.
+prologue_02c.jpg	narration	In her arms she holds a black cat with green eyes.
+prologue_03a.jpg	narration	Lucienne scrapes off a piece of the sky with a palette knife and paints it again.
+prologue_03b.jpg	narration	A knock. Madame Céruse comes in.
+prologue_04a.jpg	Céruse	Third night your light's been on.
+prologue_04b.jpg	Lucienne	The deadline is Friday.
+prologue_05a.jpg	narration	Céruse comes closer and looks at the canvas for a long time over her glasses.
+prologue_05b.jpg	Céruse	Flawless.
+prologue_05c.jpg	Lucienne	Thank you.
+prologue_05d.jpg	Céruse	That wasn't a compliment.
+prologue_06a.jpg	narration	Lucienne doesn't turn around. She keeps painting.
+prologue_06b.jpg	Lucienne	If something's wrong, show me.
+prologue_06c.jpg	Céruse	Nothing's wrong.
+prologue_06d.jpg	Céruse	Little Elise painted me a sky today. A violet one. I started to tell her that the sky is never violet.
+prologue_06e.jpg	Lucienne	Because it isn't.
+prologue_07a.jpg	Céruse	I know. And yet I couldn't take my eyes off it.
+prologue_07b.jpg	Céruse	Yours used to be like that too.
+prologue_07c.jpg	narration	Lucienne's brush stops.
+prologue_07d.jpg	Lucienne	Back then you couldn't take your eyes off the mistakes.
+prologue_08a.jpg	narration	Céruse says nothing. She takes off her glasses, puts them on the table next to the palette and leaves.
+prologue_09a.jpg	narration	Lucienne looks at her canvas, then at the portrait in the golden frame. At the canvas again. At the portrait again.
+prologue_09b.jpg	narration	Next to that painting every new one seems worse to her. That is why she hasn't finished a single one in years.
+prologue_10a.jpg	narration	Lucienne reaches for the palette knife…
+prologue_11a.jpg	narration	…and slashes the canvas from top to bottom in one stroke.
+prologue_12a.jpg	narration	Paint and light pour out through the rip.
+prologue_12b.jpg	narration	The studio dissolves into paint, and Lucienne is pulled into the crack.
+epilogue_01a.jpg	narration	Dawn. Grey light through the tower window.
+epilogue_01b.jpg	narration	Lucienne wakes up on the floor in front of the easel. There is paint on her hands.
+epilogue_02a.jpg	narration	On the easel stands the king's painting, finished: a night village under a sky that swirls. The brushstrokes show.
+epilogue_02b.jpg	narration	The slash from the prologue still runs from top to bottom, stitched with paint in every colour from her journey.
+epilogue_03a.jpg	narration	She doesn't remember painting it.
+epilogue_04a.jpg	narration	She looks at the portrait in the golden frame. On the Lady's cheek there is a scar.
+epilogue_04b.jpg	narration	The black cat in her arms is asleep.
+epilogue_05a.jpg	narration	A knock. Madame Céruse comes in. She looks at the canvas for a long time.
+epilogue_05b.jpg	Céruse	The stars are too big.
+epilogue_05c.jpg	Lucienne	I know.
+epilogue_05d.jpg	narration	Céruse keeps looking. Lucienne doesn't reach for the palette knife.
+epilogue_06a.jpg	Céruse	Now there's something in it.
+epilogue_07a.jpg	narration	Céruse notices the paint on Lucienne's hands — a shimmering colour that isn't on any palette in the studio.
+epilogue_07b.jpg	Céruse	What colour is that?
+epilogue_07c.jpg	Lucienne	Mine.
+epilogue_08a.jpg	narration	Lucienne reaches for her brush.
+epilogue_09_credits.jpg		

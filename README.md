@@ -25,7 +25,7 @@ git clone https://github.com/annawierzbik/GKOM2026Z-Grisaille.git
 | `levels/L1` … `levels/F` | `*_level.glb` (load this in the engine), `*_level.blend` (Blender source), `sky/` (equirectangular `sky_panorama.png` + 6 cube faces `sky_px/nx/py/ny/pz/nz.png`), level plan |
 | `characters/` | Lucienne (+ animation sheet), the Lady, Ophelia, the girl (L1), the kingfisher (L3, perched + flight), the cat (F, awake + sleeping) |
 | `assets/` | libraries of individual models (older sets; the current versions are inside the levels) |
-| `UI/` | HUD, palette, pipettes, the Lady's eye, menu, transition screens, readable notes, fonts. **Read `UI/README.txt` first** |
+| `UI/` | HUD, palette, pipettes, the Lady's eye, menu, transition screens, readable notes, fonts, and `story/` with the prologue and epilogue slides (play order in `story/order.txt`). **Read `UI/README.txt` first** |
 | `textures/` | `grass.png`, `water.png` |
 | `docs/` | `story.md`: premise, characters, prologue/epilogue dialogue and story beats; `level_design.md`: the puzzles, interactive objects and the Lady's behaviour (this one is authoritative for gameplay); `world_palette.png` |
 | `previews/` | preview renders from Blender |
