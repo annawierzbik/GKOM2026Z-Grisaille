@@ -2,7 +2,7 @@
 
 Oct 11, 2026 · Anna
 
-> This is the story document: premise, characters, prologue and epilogue dialogue, and the story beats of each painting. The puzzle descriptions here are the early versions; the current puzzles, objects and the Lady's behaviour are in [`level_design.md`](level_design.md).
+> This is the story document: premise, characters, prologue and epilogue dialogue, and the story beats of each painting. Levels are described only roughly here; every puzzle step, object and the Lady's behaviour are in [`level_design.md`](level_design.md).
 
 ## Premise
 
@@ -11,7 +11,7 @@ Oct 11, 2026 · Anna
 - **Tone:** melancholic but warm; a "cozy puzzle" game — no death and no timer.
 - **Emotion mechanic:** colours are emotions. Lucienne starts with only the grey of "correctness", and every abandoned painting she finishes leaves a new emotion on her palette.
 - **Mixing colours = mixing emotions:** yellow + blue = green (hope), yellow + red = orange (enthusiasm), red + blue = violet (longing).
-- **Pipette:** in each painting, the colour of the emotion exists in only one place; the player has to reach it and take it.
+- **Pipette:** colour is taken from objects in the painting with the pipette and carried on the palette; the sources are few, so every colour has to be planned.
 - **Storytelling:** dialogue only in the prologue and epilogue. The middle of the game is told through the paintings, notes in the margins of the canvases, and appearances of the Lady.
 - **References:** each room reinterprets a real public-domain painting in a low-poly style.
 
@@ -110,9 +110,7 @@ Inspiration: Józef Mehoffer, *The Strange Garden*. A summer garden by a house, 
 
 - **Backstory:** one of Lucienne's first paintings, started in her childhood in the garden of her family home. Abandoned when she was told the dragonfly was "unrealistic".
 - **Guide:** the dragonfly lands on things that can be repainted — teaching without text.
-- **Pipette:** yellow from the dragonfly's wings when it lands low.
-- **Puzzle 1:** sketched flowers along the path, lit with yellow, bloom and reveal the wicket gate.
-- **Puzzle 2:** a painted lantern lights up the dark gazebo and opens the way to the back of the garden.
+- **Level in short:** the tutorial. The player learns the pipette, the three slots and mixing on the palette: a flowerbed from the girl's rhyme opens the wicket gate, violet glues the broken footbridge, green turns the ivy on the wall into a ladder, and yellow lights the dark gazebo. Details: [`level_design.md`](level_design.md#level-1-the-strange-garden--joy-yellow--tutorial).
 - **Closure:** the player finds the girl (little Lucienne, already with the scar on her cheek) and paints the sun above the trees. The garden takes on colour, and the dragonfly lands on the girl's hand.
 - **Note:** "The dragonfly is too big. Madame Céruse will say it's unrealistic."
 - **The Lady:** through the house window you can see the studio in the castle and a figure walking to the easel.
@@ -122,10 +120,8 @@ Inspiration: Józef Mehoffer, *The Strange Garden*. A summer garden by a house, 
 Inspiration: Władysław Podkowiński, *Frenzy of Exultations* — a black horse rearing in swirling darkness. Podkowiński himself slashed this painting with a knife in 1894, which mirrors the slashed canvas in the prologue. The rider is shown stylised, or we focus on the horse alone.
 
 - **Backstory:** Lucienne painted it in a fury after her first rejected work at court, decided it was "ugly" and hid it.
-- **World:** darkness cut by cracks — the marks of the knife. A black horse races through the painting.
-- **Pipette:** red glows at the bottom of one of the cracks.
-- **Puzzle 1:** thorns overgrow the path; red burns them away.
-- **Puzzle 2:** the cracks are chasms. Edges heated with red fuse and close — practice for stitching the rip in the finale.
+- **World:** darkness cut by cracks — the marks of the knife — and rock islands floating in it. A black horse races through the painting.
+- **Level in short:** red is scarce and has to be planned. A stone lift set in motion with orange, a network of glowing cracks that must heat three seals at once without setting the bridge on fire, cold blue flames, a drifting island pulled in with violet, and finally the horse, steered with light into stopping at the cliff edge. Details: [`level_design.md`](level_design.md#level-2-frenzy-of-exultations--anger-red).
 - **Closure:** instead of trampling her, the horse lets her mount it and carries Lucienne across the last chasm. Anger isn't suppressed — you ride it.
 - **Note:** "Ladies do not paint in anger."
 - **The Lady:** her cold reflection in the horse's eye, before the animal calms down.
@@ -135,10 +131,7 @@ Inspiration: Władysław Podkowiński, *Frenzy of Exultations* — a black horse
 Inspiration: John Everett Millais, *Ophelia*. A slow river in an overgrown forest; a girl floats on the water among flowers, suspended as if in a dream. The water is grey and still, the flowers are sketches. The theme of death is handled gently — sleep, not drowning.
 
 - **Backstory:** Lucienne started this painting after her mother's death and stopped, because it was "too personal".
-- **Pipette:** blue only in the tear on Ophelia's cheek — you have to cross the river.
-- **Puzzle 1:** sketched flowers painted with yellow from *The Strange Garden* become rafts — the first use of an emotion from a previous painting.
-- **Puzzle 2:** still water painted with blue starts to flow; the current carries the raft, and the raised water level opens a way through the flooded undergrowth.
-- **Puzzle 3 (learning to mix):** yellow + blue = green. The willow comes to life and bends over the water like a bridge.
+- **Level in short:** three ponds at different water levels, a raft and only three sources of blue (forget-me-nots, Ophelia's tear, the kingfisher). Blue raises the water and has to be recovered and reused: first for the sluices, then for a bridge of lilies whose colours are hinted by complementary reflections, and finally a willow grown with green towards a lit paper lantern reaches Ophelia. Details: [`level_design.md`](level_design.md#level-3-ophelia--sadness-blue--mixing).
 - **Closure:** Ophelia opens her eyes — she has Lucienne's face. She stands up and walks onto the bank. Sadness doesn't have to drown you.
 - **Note:** "No one may see me like this."
 - **The Lady:** her reflection in the water instead of Lucienne's, then a silhouette between the trees on the other bank — the first time she is inside the painting's world.
@@ -147,20 +140,9 @@ Inspiration: John Everett Millais, *Ophelia*. A slow river in an overgrown fores
 
 Inspiration: Vincent van Gogh, *The Starry Night* — a painting in which emotion wins over correctness. This is the king's commission, the canvas slashed in the prologue. Below, a grey, stiff village; above, a sky with a rip instead of swirls.
 
-**Things to paint:**
+**Level in short:** right after the player enters, the Lady takes the permanent colours away, and they have to be won back in the village under her patrol: blue from the well, green from the eyes of her cat, yellow from the square lantern while the Lady is lured to a painted cart, red from the forge hearth. Then the three windows from the rhyme open the houses, the cypress grown towards the moon leads up the hill, and orange and violet turn the vortices and stitch the rip in the sky. Details: [`level_design.md`](level_design.md#finale-the-starry-night--all-emotions) and [the Lady's state machine](level_design.md#the-lady-state-machine).
 
-- **Stars and moon:** yellow (joy) — the first light, lights the way.
-- **House windows:** orange (enthusiasm) — the village comes to life window by window.
-- **Cypress:** green (hope) — grows and becomes a way up, towards the sky.
-- **Swirls in the sky:** violet (longing) — stitch the rip.
-
-**The Lady's patrol (state machine):**
-
-1. **Patrol** — walks the village streets along a fixed route.
-2. **Painting over** — when an object in a primary colour is within range, she walks up to it, turns it grey and returns to her route.
-3. *(optional)* **Tracking** — when she sees Lucienne painting, she paints over the last coloured object.
-
-Mixed colours (green, orange, violet) are resistant to the Lady. Getting caught is not death — it sets the player back one step. Rhythm of the finale: the village (planning and avoiding the route) → the cypress (getting out of the Lady's reach) → the sky (calm mixing as a reward).
+Mixed colours (green, orange, violet) are resistant to the Lady. Getting caught is not death — it sets the player back to a checkpoint. Rhythm of the finale: the village (planning and avoiding her route) → the cypress (getting out of her reach) → the sky (calm mixing as a reward).
 
 **The last brushstroke:** Lucienne draws a small figure on the hill — herself, looking at the sky. The golden dragonfly lands next to it. The screen fades to white.
 
