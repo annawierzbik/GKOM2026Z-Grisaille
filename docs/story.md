@@ -9,7 +9,7 @@ Oct 11, 2026 · Anna
 **Theme: technique versus emotion.** Art without emotion is dead, even when it is technically perfect.
 
 - **Tone:** melancholic but warm; a "cozy puzzle" game — no death and no timer.
-- **Emotion mechanic:** colours are emotions. Lucienne starts with only the grey of "correctness", and every abandoned painting she finishes leaves a new emotion on her palette.
+- **Emotion mechanic:** colours are emotions. Lucienne starts with an empty, grey palette — nothing but "correctness" — and every abandoned painting she finishes leaves a new emotion on her palette.
 - **Mixing colours = mixing emotions:** yellow + blue = green (hope), yellow + red = orange (enthusiasm), red + blue = violet (longing).
 - **Pipette:** colour is taken from objects in the painting with the pipette and carried on the palette; the sources are few, so every colour has to be planned.
 - **Storytelling:** dialogue only in the prologue and epilogue. The middle of the game is told through the paintings, notes in the margins of the canvases, and appearances of the Lady.
@@ -21,7 +21,6 @@ Each emotion has one rule, the same in every painting — the player learns it o
 
 | Emotion | Colour | Where from | Rule | What it does to the world | Resistant to the Lady |
 | --- | --- | --- | --- | --- | --- |
-| Correctness | grey | from the start | **stiffens** | freezes an object in its current state; hides it from the Lady's sight; brings nothing to life | — |
 | Joy | yellow | *The Strange Garden* | **lights up and opens** | lights lamps and stars, brightens dark places, opens flowers and buds, hardens light (threads → bridges), attracts the dragonfly | no |
 | Anger | red | *Frenzy of Exultations* | **burns and melts** | burns away thorns and obstacles, melts wax and ice, fuses the edges of cracks, warms up cold mechanisms | no |
 | Sadness | blue | *Ophelia* | **dissolves and flows** | sets water in motion, raises its level, condenses mist into rain, puts out fire | no |
@@ -32,8 +31,7 @@ Each emotion has one rule, the same in every painting — the player learns it o
 **Interactions between emotions:**
 
 - Blue puts out red, and red evaporates blue — fire and water cancel each other out.
-- Grey applied to a primary colour undoes its effect (this is how the Lady works); it does not undo mixed colours.
-- The player can use grey themselves to "freeze" an effect at the right moment (e.g. stop flowing water at the right level).
+- The Lady paints primary colours over with grey, which undoes their effect; mixed colours are resistant to her.
 
 ## Game structure
 
