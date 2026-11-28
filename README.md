@@ -1,6 +1,6 @@
 # Grisaille — art and levels
 
-A GKOM 2026Z course project built in C++, OpenGL and Assimp. The painter Lucienne is trapped inside paintings where colours are emotions, and the game is low-poly gothic in a Burton-like style.
+A GKOM 2026Z course project built in OpenGL and Assimp. The painter Lucienne is trapped inside paintings where colours are emotions, and the game is low-poly gothic in a Burton-like style.
 
 Team:
 - Anna: story and art.
