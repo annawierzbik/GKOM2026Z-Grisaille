@@ -154,27 +154,31 @@ Dawn in the studio. Lucienne wakes up on the floor in front of the easel, on whi
 - The portrait in the golden frame looks different: Lucienne's scar appears on the Lady's cheek — the portrait has stopped pretending to be perfect. The black cat in her arms is asleep.
 - There is paint on her hands in a colour that isn't on any palette in the studio.
 
+**The colour on her hands is freedom** — a seventh emotion that cannot be mixed from the others or taken with the pipette; no one taught it to her. On the slide it shimmers like the golden dragonfly's wings and must look clearly different from the six colours of the game. It is never named in the dialogue.
+
 *Dawn. Grey light through the tower window. Lucienne wakes up on the floor in front of the easel. There is paint on her hands.*
 
-*On the easel stands the king's painting, finished: a night village under a sky that swirls. The brushstrokes show. One star is a little too big. The slash from the prologue still runs from top to bottom, stitched with paint in every colour from her journey.*
+*On the easel stands the king's painting, finished: a night village under a sky that swirls. The brushstrokes show. The slash from the prologue still runs from top to bottom, stitched with paint in every colour from her journey.*
 
-*Lucienne sits up and looks at it as if someone else had painted it. Then she turns to the portrait in the golden frame. On the Lady's cheek there is a scar. The black cat in her arms is asleep.*
+*Lucienne looks at the portrait in the golden frame. On the Lady's cheek there is a scar. The black cat in her arms is asleep.*
 
-*A knock. Madame Céruse comes in. Her glasses are still on the table next to the palette, where she left them.*
+*A knock. Madame Céruse comes in. She looks at the canvas for a long time.*
 
-**CÉRUSE:** I forgot my glasses.
+**CÉRUSE:** The stars are too big.
 
-*She doesn't reach for them. She looks at the canvas.*
+**LUCIENNE:** I know.
 
-**LUCIENNE:** It isn't finished. The stars are too big. *(pause)* And there's violet in the sky.
+*Céruse keeps looking. Lucienne doesn't reach for the palette knife.*
 
-**CÉRUSE:** So there is.
+**CÉRUSE:** *(pause)* Now there's something in it.
 
-*Céruse picks up her glasses, puts them on and looks at the painting again — for a long time, like in the prologue. This time she doesn't look over the lenses.*
+*Céruse notices the paint on Lucienne's hands — a shimmering colour, like a dragonfly's wing, that isn't on any palette in the studio.*
 
-**CÉRUSE:** Now there's something in it.
+**CÉRUSE:** What colour is that?
 
-*It isn't a judgement this time, but relief — a warm echo of her regret from the prologue. Lucienne doesn't answer. She looks at her hands, at a colour that isn't on any palette in the studio. Then she reaches for her brush.*
+**LUCIENNE:** Mine.
+
+*Lucienne reaches for her brush.*
 
 *Darkness. Credits.*
 
