@@ -151,14 +151,36 @@ Dawn in the studio. Lucienne wakes up on the floor in front of the easel, on whi
 **Details that leave room for doubt:**
 
 - The rip from the prologue is "stitched" with paint in the colours the player used in the game.
-- The portrait in the golden frame looks different: Lucienne's scar appears on the Lady's cheek — the portrait has stopped pretending to be perfect.
+- The portrait in the golden frame looks different: Lucienne's scar appears on the Lady's cheek — the portrait has stopped pretending to be perfect. The black cat in her arms is asleep.
 - There is paint on her hands in a colour that isn't on any palette in the studio.
 
-**The last line:** Madame Céruse comes in, looks at the painting and says something like "Now there's something in it." This time it isn't a judgement but relief — a warm echo of her regret from the prologue. Lucienne doesn't answer; she just reaches for her brush. Darkness, credits.
+*Dawn. Grey light through the tower window. Lucienne wakes up on the floor in front of the easel. There is paint on her hands.*
+
+*On the easel stands the king's painting, finished: a night village under a sky that swirls. The brushstrokes show. One star is a little too big. The slash from the prologue still runs from top to bottom, stitched with paint in every colour from her journey.*
+
+*Lucienne sits up and looks at it as if someone else had painted it. Then she turns to the portrait in the golden frame. On the Lady's cheek there is a scar. The black cat in her arms is asleep.*
+
+*A knock. Madame Céruse comes in. Her glasses are still on the table next to the palette, where she left them.*
+
+**CÉRUSE:** I forgot my glasses.
+
+*She doesn't reach for them. She looks at the canvas.*
+
+**LUCIENNE:** It isn't finished. The stars are too big. *(pause)* And there's violet in the sky.
+
+**CÉRUSE:** So there is.
+
+*Céruse picks up her glasses, puts them on and looks at the painting again — for a long time, like in the prologue. This time she doesn't look over the lenses.*
+
+**CÉRUSE:** Now there's something in it.
+
+*It isn't a judgement this time, but relief — a warm echo of her regret from the prologue. Lucienne doesn't answer. She looks at her hands, at a colour that isn't on any palette in the studio. Then she reaches for her brush.*
+
+*Darkness. Credits.*
 
 ## To develop
 
-- [ ] Prologue and epilogue dialogue with Madame Céruse (a few lines, no choices).
+- [x] Prologue and epilogue dialogue with Madame Céruse (a few lines, no choices).
 - [x] Madame Céruse's backstory — what she does at court today.
 - [ ] The look of the Lady and the black cat in the low-poly style.
 - [ ] Game title: is *Grisaille* free on Steam.
