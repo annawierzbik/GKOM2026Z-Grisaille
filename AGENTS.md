@@ -12,6 +12,7 @@ This repository holds the **art and design**: levels, characters, UI and documen
 
 | File | What it is |
 |---|---|
+| `docs/architecture.md` | **The code architecture & tech spec.** Python 3.11–3.12 + ModernGL + `pygltflib` stack, folder ownership, `src/core/` data contract, and implementation stages. |
 | `docs/level_design.md` | **The gameplay spec.** Every puzzle step, interactive object, state, colour rule and the Lady's state machine. Treat it as the source of truth for game logic. |
 | `docs/story.md` | Premise, characters, prologue/epilogue dialogue, story beats per level. |
 | `docs/ingame_text.md` | Every tutorial card, Lucienne's barks and interaction prompts, with the trigger or object that shows them. |
@@ -117,10 +118,19 @@ Colour values are always one of `red`, `yellow`, `blue`, `green`, `orange`, `vio
 - Slot coordinates are in `UI/palette_slots.txt` and `UI/mixing_tray_slots.txt`. Window and plaque positions on the transition screen are in `UI/README.txt`.
 - Note screen: a full-screen black quad at about 65% alpha, the note image centred on top, and "click to close" rendered by the engine.
 
+## Code architecture (Python + ModernGL)
+
+Game code lives directly in this repository (`src/`, `shaders/`, `tests/`, `requirements.txt`). See `docs/architecture.md` for the full technical specification.
+
+- **Stack:** Python **3.11–3.12** (3.12 recommended), `moderngl` (OpenGL 3.3 Core), `glfw`, `PyGLM`, `pygltflib`, `numpy`, `Pillow`, `pytest`, `ruff`. Do **not** use `PyOpenGL` or `pyassimp`.
+- **Level loading:** read `.glb` directly with `pygltflib` + `numpy.frombuffer` (glTF `extras` map directly to Python dicts; embedded textures decode via `Pillow`). The naming conventions, node hierarchy, flat-shaded normals, animations and custom properties documented above still apply unchanged.
+- **Module boundary:** `src/core/` holds the OpenGL-free data contract (`LevelScene`, `WorldObject`, `InputState`, `UI2DRenderer`) separating `src/render/` + `shaders/` (Engine/Graphics) from `src/gameplay/` + `src/ui/` (Gameplay/UI).
+- **Resolution:** 3D renders at native window resolution (target 1920×1080); 2D UI uses a virtual 1920×1080 coordinate system scaled to the window.
+
 ## Working in this repo
 
 - **Large binary files.** The repo is plain git without LFS, and the `.glb`/`.blend` files are 20–100 MB. Don't commit generated copies, build outputs or re-exported levels unless asked. Keep any single file **under 100 MB**, because GitHub rejects anything larger.
 - **Don't edit `.blend` or `.glb` files programmatically** unless the task is explicitly about the art. Anna owns the art. If a level needs a change (a missing collider, a renamed object), describe it in an issue or a comment for her.
 - **Never force-push** to `main`. Other people commit to it.
 - Keep commits small and messages in English.
-- If you add game code to this repo, put it in its own top-level folder (e.g. `src/`, with a `CMakeLists.txt` at the root) and add build artefacts to `.gitignore`.
+- Keep game code in `src/`, `shaders/` and `tests/`, and ensure `venv/`, `__pycache__/` and test/linter caches stay in `.gitignore`.
