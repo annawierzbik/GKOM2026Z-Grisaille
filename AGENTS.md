@@ -122,7 +122,7 @@ Colour values are always one of `red`, `yellow`, `blue`, `green`, `orange`, `vio
 
 Game code lives directly in this repository (`src/`, `shaders/`, `tests/`, `requirements.txt`). See `docs/architecture.md` for the full technical specification.
 
-- **Stack:** Python **3.11–3.12** (3.12 recommended), `moderngl` (OpenGL 3.3 Core), `glfw`, `PyGLM`, `pygltflib`, `numpy`, `Pillow`, `pytest`, `ruff`. Do **not** use `PyOpenGL` or `pyassimp`.
+- **Stack:** Python **3.11–3.12** (3.11 recommended), `moderngl` (OpenGL 3.3 Core), `glfw`, `PyGLM`, `pygltflib`, `numpy`, `Pillow`, `pytest`, `ruff`. Do **not** use `PyOpenGL` or `pyassimp`.
 - **Level loading:** read `.glb` directly with `pygltflib` + `numpy.frombuffer` (glTF `extras` map directly to Python dicts; embedded textures decode via `Pillow`). The naming conventions, node hierarchy, flat-shaded normals, animations and custom properties documented above still apply unchanged.
 - **Module boundary:** `src/core/` holds the OpenGL-free data contract (`LevelScene`, `WorldObject`, `InputState`, `UI2DRenderer`) separating `src/render/` + `shaders/` (Engine/Graphics) from `src/gameplay/` + `src/ui/` (Gameplay/UI).
 - **Resolution:** 3D renders at native window resolution (target 1920×1080); 2D UI uses a virtual 1920×1080 coordinate system scaled to the window.

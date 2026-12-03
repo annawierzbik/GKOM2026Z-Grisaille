@@ -4,7 +4,7 @@ Technical reference for implementing the game code inside this repository. Treat
 
 ## 1. Tech Stack & Environment
 
-- **Language:** Python **3.11–3.12** (3.12 recommended). Avoid 3.13/3.14 to prevent missing binary wheels on Windows.
+- **Language:** Python **3.11–3.12** (3.11 recommended for maximum wheel stability). Avoid 3.13/3.14 to prevent missing binary wheels on Windows.
 - **Graphics API:** OpenGL 3.3 Core via **`moderngl`**.
 - **Dependencies (`requirements.txt`):**
   - `moderngl` — OpenGL 3.3+ rendering context, shaders, buffers, FBOs.
@@ -92,7 +92,7 @@ The definitions below serve as the initial contract and may be extended as level
 from dataclasses import dataclass, field
 from enum import Enum
 import numpy as np
-import glm
+from pyglm import glm
 
 
 class Color(str, Enum):
@@ -148,7 +148,7 @@ class CollisionMesh:
 
 ```python
 from dataclasses import dataclass, field
-import glm
+from pyglm import glm
 from .types import AABB, CollisionMesh, Color, ObjectState, Transform
 
 
