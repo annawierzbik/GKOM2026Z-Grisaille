@@ -1,0 +1,575 @@
+"""Phase 2 basic 3D scene renderer and F1 debug wireframe overlay (ModernGL 3.3 Core)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+from pyglm import glm
+
+from src.core.scene import LevelScene, LightObject, TriggerZone, WorldObject
+from src.core.types import AABB, CollisionMesh, Transform
+from src.render.glb_loader import GPUMaterial, GPUMesh, GPUPrimitive, GPUResources
+
+if TYPE_CHECKING:
+    import moderngl
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SHADERS_DIR = REPO_ROOT / "shaders"
+
+# Subtle per-level clear colors (used before Phase 3 cubemap skybox is added).
+_LEVEL_CLEAR_COLORS: dict[str, tuple[float, float, float, float]] = {
+    "L1": (0.12, 0.15, 0.20, 1.0),
+    "L2": (0.14, 0.09, 0.09, 1.0),
+    "L3": (0.07, 0.11, 0.15, 1.0),
+    "F": (0.06, 0.07, 0.13, 1.0),
+}
+
+_AABB_EDGE_INDICES: tuple[tuple[int, int], ...] = (
+    (0, 1),
+    (1, 3),
+    (3, 2),
+    (2, 0),
+    (4, 5),
+    (5, 7),
+    (7, 6),
+    (6, 4),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+)
+
+_PATROL_NUM_RE = re.compile(r"^LADY_PATROL_(\d+)$")
+
+
+@dataclass
+class DebugOverlayFlags:
+    """Controls which wireframe debug layers are visible when F1 is active."""
+
+    enabled: bool = False
+    show_colliders: bool = True
+    show_triggers: bool = True
+    show_markers: bool = True
+    show_lights: bool = True
+    show_selected_aabb: bool = True
+
+    def cache_signature(self) -> tuple[bool, bool, bool, bool]:
+        return (self.show_colliders, self.show_triggers, self.show_markers, self.show_lights)
+
+
+@dataclass
+class RenderStats:
+    """Per-frame renderer telemetry for title bar and F12 diagnostic JSON."""
+
+    draw_calls: int = 0
+    triangles: int = 0
+    visible_objects: int = 0
+    transparent_draws: int = 0
+    debug_lines: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "draw_calls": self.draw_calls,
+            "triangles": self.triangles,
+            "visible_objects": self.visible_objects,
+            "transparent_draws": self.transparent_draws,
+            "debug_lines": self.debug_lines,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Pure CPU wireframe vertex builders (pos.xyz, color.rgb) float32
+# ---------------------------------------------------------------------------
+
+
+def _empty_line_verts() -> np.ndarray:
+    return np.zeros((0, 6), dtype=np.float32)
+
+
+def build_aabb_wireframe_vertices(
+    aabb: AABB,
+    color: tuple[float, float, float],
+) -> np.ndarray:
+    """Build 24 line vertices `(x, y, z, r, g, b)` for the 12 edges of an `AABB`."""
+    mn, mx = aabb.min_pt, aabb.max_pt
+    corners = (
+        (mn.x, mn.y, mn.z),
+        (mx.x, mn.y, mn.z),
+        (mn.x, mx.y, mn.z),
+        (mx.x, mx.y, mn.z),
+        (mn.x, mn.y, mx.z),
+        (mx.x, mn.y, mx.z),
+        (mn.x, mx.y, mx.z),
+        (mx.x, mx.y, mx.z),
+    )
+    out = np.empty((24, 6), dtype=np.float32)
+    r, g, b = color
+    for idx, (i0, i1) in enumerate(_AABB_EDGE_INDICES):
+        p0 = corners[i0]
+        p1 = corners[i1]
+        out[idx * 2] = (p0[0], p0[1], p0[2], r, g, b)
+        out[idx * 2 + 1] = (p1[0], p1[1], p1[2], r, g, b)
+    return out
+
+
+def build_collider_wireframe_vertices(colliders: dict[str, CollisionMesh]) -> np.ndarray:
+    """Build triangle-edge wireframe vertices for all `COL_*` meshes."""
+    chunks: list[np.ndarray] = []
+    for col in colliders.values():
+        if col.triangles.size == 0:
+            continue
+
+        if col.is_darkness_blocker:
+            rgb = (1.0, 0.20, 0.85) if col.enabled else (0.42, 0.16, 0.36)
+        else:
+            rgb = (0.15, 0.90, 0.95) if col.enabled else (0.36, 0.40, 0.44)
+
+        tris = col.triangles  # (T, 3, 3)
+        t_count = len(tris)
+        # 3 edges per triangle -> 6 endpoints per triangle.
+        edges = np.empty((t_count, 6, 3), dtype=np.float32)
+        edges[:, 0, :] = tris[:, 0, :]
+        edges[:, 1, :] = tris[:, 1, :]
+        edges[:, 2, :] = tris[:, 1, :]
+        edges[:, 3, :] = tris[:, 2, :]
+        edges[:, 4, :] = tris[:, 2, :]
+        edges[:, 5, :] = tris[:, 0, :]
+
+        pos = edges.reshape(-1, 3)
+        block = np.empty((len(pos), 6), dtype=np.float32)
+        block[:, 0:3] = pos
+        block[:, 3] = rgb[0]
+        block[:, 4] = rgb[1]
+        block[:, 5] = rgb[2]
+        chunks.append(block)
+
+    if not chunks:
+        return _empty_line_verts()
+    return np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
+
+
+def build_triggers_wireframe_vertices(triggers: dict[str, TriggerZone]) -> np.ndarray:
+    """Build amber AABB + floor-diagonal wireframes for all `TRIGGER_*` zones."""
+    chunks: list[np.ndarray] = []
+    for trig in triggers.values():
+        rgb = (0.30, 1.0, 0.45) if trig.triggered else (1.0, 0.82, 0.18)
+        chunks.append(build_aabb_wireframe_vertices(trig.aabb, rgb))
+
+        # Floor diagonal cross makes trigger volumes easy to spot inside dense colliders.
+        mn, mx = trig.aabb.min_pt, trig.aabb.max_pt
+        y_floor = mn.y + 0.03
+        diag = np.array(
+            [
+                [mn.x, y_floor, mn.z, *rgb],
+                [mx.x, y_floor, mx.z, *rgb],
+                [mx.x, y_floor, mn.z, *rgb],
+                [mn.x, y_floor, mx.z, *rgb],
+            ],
+            dtype=np.float32,
+        )
+        chunks.append(diag)
+
+    if not chunks:
+        return _empty_line_verts()
+    return np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
+
+
+def build_markers_wireframe_vertices(markers: dict[str, Transform]) -> np.ndarray:
+    """Build colored 3D crosses, vertical beacons, and Lady patrol paths for scene markers."""
+    verts: list[tuple[float, float, float, float, float, float]] = []
+    patrol_points: list[tuple[int, glm.vec3]] = []
+
+    def add_seg(p0: tuple[float, float, float], p1: tuple[float, float, float], rgb: tuple[float, float, float]) -> None:
+        verts.append((p0[0], p0[1], p0[2], rgb[0], rgb[1], rgb[2]))
+        verts.append((p1[0], p1[1], p1[2], rgb[0], rgb[1], rgb[2]))
+
+    for name, tr in markers.items():
+        p = tr.position
+        if name == "SPAWN":
+            rgb, arm, height = (0.20, 1.0, 0.35), 0.65, 2.2
+        elif name.startswith("CHECKPOINT_"):
+            rgb, arm, height = (0.30, 0.95, 0.72), 0.50, 1.7
+        elif name.startswith("LADY_PATROL_"):
+            rgb, arm, height = (1.0, 0.32, 0.22), 0.45, 1.6
+            match = _PATROL_NUM_RE.match(name)
+            if match:
+                patrol_points.append((int(match.group(1)), p))
+        elif name == "LADY_LURE":
+            rgb, arm, height = (1.0, 0.62, 0.15), 0.50, 1.5
+        else:
+            rgb, arm, height = (0.72, 0.58, 1.0), 0.35, 0.8
+
+        y_base = p.y + 0.04
+        add_seg((p.x - arm, y_base, p.z), (p.x + arm, y_base, p.z), rgb)
+        add_seg((p.x, y_base, p.z - arm), (p.x, y_base, p.z + arm), rgb)
+        add_seg((p.x, p.y, p.z), (p.x, p.y + height, p.z), rgb)
+
+    # Connect LADY_PATROL_1..N in order (closed loop) so the patrol route is immediately readable.
+    if len(patrol_points) >= 2:
+        patrol_points.sort(key=lambda item: item[0])
+        route_rgb = (1.0, 0.42, 0.28)
+        for i in range(len(patrol_points)):
+            a = patrol_points[i][1]
+            b = patrol_points[(i + 1) % len(patrol_points)][1]
+            add_seg((a.x, a.y + 0.35, a.z), (b.x, b.y + 0.35, b.z), route_rgb)
+
+    if not verts:
+        return _empty_line_verts()
+    return np.array(verts, dtype=np.float32)
+
+
+def build_lights_wireframe_vertices(lights: dict[str, LightObject]) -> np.ndarray:
+    """Build wireframe octahedra for all `LIGHT_*` markers."""
+    verts: list[tuple[float, float, float, float, float, float]] = []
+
+    def add_seg(p0: tuple[float, float, float], p1: tuple[float, float, float], rgb: tuple[float, float, float]) -> None:
+        verts.append((p0[0], p0[1], p0[2], rgb[0], rgb[1], rgb[2]))
+        verts.append((p1[0], p1[1], p1[2], rgb[0], rgb[1], rgb[2]))
+
+    for light in lights.values():
+        p = light.position
+        r = 0.42 if light.enabled else 0.28
+        rgb = (
+            (float(light.color.x), float(light.color.y), float(light.color.z))
+            if light.enabled
+            else (0.38, 0.40, 0.45)
+        )
+        top = (p.x, p.y + r, p.z)
+        bot = (p.x, p.y - r, p.z)
+        ring = (
+            (p.x + r, p.y, p.z),
+            (p.x, p.y, p.z + r),
+            (p.x - r, p.y, p.z),
+            (p.x, p.y, p.z - r),
+        )
+        for i in range(4):
+            nxt = ring[(i + 1) % 4]
+            add_seg(top, ring[i], rgb)
+            add_seg(bot, ring[i], rgb)
+            add_seg(ring[i], nxt, rgb)
+
+    if not verts:
+        return _empty_line_verts()
+    return np.array(verts, dtype=np.float32)
+
+
+def build_debug_overlay_vertices(scene: LevelScene, flags: DebugOverlayFlags) -> np.ndarray:
+    """Combine active debug wireframe layers into one `(N, 6)` float32 array."""
+    chunks: list[np.ndarray] = []
+    if flags.show_colliders and scene.colliders:
+        arr = build_collider_wireframe_vertices(scene.colliders)
+        if len(arr) > 0:
+            chunks.append(arr)
+    if flags.show_triggers and scene.triggers:
+        arr = build_triggers_wireframe_vertices(scene.triggers)
+        if len(arr) > 0:
+            chunks.append(arr)
+    if flags.show_markers and scene.markers:
+        arr = build_markers_wireframe_vertices(scene.markers)
+        if len(arr) > 0:
+            chunks.append(arr)
+    if flags.show_lights and scene.lights:
+        arr = build_lights_wireframe_vertices(scene.lights)
+        if len(arr) > 0:
+            chunks.append(arr)
+
+    if not chunks:
+        return _empty_line_verts()
+    return np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
+
+
+# ---------------------------------------------------------------------------
+# GPU 3D Renderer
+# ---------------------------------------------------------------------------
+
+
+class Renderer3D:
+    """Basic lit 3D renderer + cached F1 debug wireframe overlay."""
+
+    def __init__(self, ctx: moderngl.Context, shaders_dir: Path = SHADERS_DIR) -> None:
+        self._ctx = ctx
+        self._shaders_dir = shaders_dir
+
+        mesh_vert = (shaders_dir / "mesh_basic.vert").read_text(encoding="utf-8")
+        mesh_frag = (shaders_dir / "mesh_basic.frag").read_text(encoding="utf-8")
+        self._mesh_prog = ctx.program(vertex_shader=mesh_vert, fragment_shader=mesh_frag)
+
+        line_vert = (shaders_dir / "debug_line.vert").read_text(encoding="utf-8")
+        line_frag = (shaders_dir / "debug_line.frag").read_text(encoding="utf-8")
+        self._line_prog = ctx.program(vertex_shader=line_vert, fragment_shader=line_frag)
+
+        # Fallback 1x1 white texture so texture units always hold a valid bound texture.
+        self._white_tex = ctx.texture((1, 1), 4, bytes((255, 255, 255, 255)))
+
+        # Cached static debug wireframe GPU buffers (rebuilt only when level/flags/states change).
+        self._debug_vbo: moderngl.Buffer | None = None
+        self._debug_vao: moderngl.VertexArray | None = None
+        self._debug_vert_count: int = 0
+        self._debug_cache_key: tuple[object, ...] | None = None
+
+        # Tiny reusable dynamic buffer for the selected object's AABB (24 vertices x 6 floats).
+        self._sel_vbo = ctx.buffer(reserve=24 * 6 * 4)
+        self._sel_vao = ctx.vertex_array(
+            self._line_prog,
+            [(self._sel_vbo, "3f 3f", "in_position", "in_color")],
+        )
+
+    def render(
+        self,
+        scene: LevelScene,
+        resources: GPUResources,
+        aspect_ratio: float,
+        *,
+        debug_overlay: DebugOverlayFlags | None = None,
+        selected_object_name: str | None = None,
+    ) -> RenderStats:
+        """Render the current `LevelScene` state and optional `F1` debug wireframe overlay."""
+        import moderngl
+
+        ctx = self._ctx
+        stats = RenderStats()
+
+        clear_rgba = _LEVEL_CLEAR_COLORS.get(scene.level_id, (0.11, 0.12, 0.15, 1.0))
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.disable(moderngl.BLEND)
+        ctx.depth_mask = True
+        ctx.cull_face = "back"
+        ctx.front_face = "ccw"
+        ctx.clear(*clear_rgba)
+
+        cam = scene.camera
+        look_dir = cam.target - cam.position
+        target = cam.target if glm.length2(look_dir) > 1e-8 else (cam.position + glm.vec3(0.0, 0.0, -1.0))
+        view = glm.lookAt(cam.position, target, glm.vec3(0.0, 1.0, 0.0))
+        proj = glm.perspective(glm.radians(cam.fov_deg), max(aspect_ratio, 1e-4), cam.near, cam.far)
+
+        prog = self._mesh_prog
+        prog["u_view"].write(view.to_bytes())
+        prog["u_proj"].write(proj.to_bytes())
+        prog["u_camera_pos"].write(cam.position.to_bytes())
+        prog["u_base_color_tex"].value = 0
+        prog["u_emissive_tex"].value = 1
+
+        cull_enabled = False
+        ctx.disable(moderngl.CULL_FACE)
+
+        transparent_queue: list[tuple[float, glm.mat4, GPUPrimitive, GPUMaterial]] = []
+
+        def set_cull(double_sided: bool) -> None:
+            nonlocal cull_enabled
+            want_cull = not double_sided
+            if want_cull != cull_enabled:
+                if want_cull:
+                    ctx.enable(moderngl.CULL_FACE)
+                else:
+                    ctx.disable(moderngl.CULL_FACE)
+                cull_enabled = want_cull
+
+        def draw_primitive(model: glm.mat4, prim: GPUPrimitive, mat: GPUMaterial) -> None:
+            cpu_mat = mat.cpu
+            set_cull(cpu_mat.double_sided)
+
+            prog["u_model"].write(model.to_bytes())
+            prog["u_base_color_factor"].value = cpu_mat.base_color_factor
+            prog["u_emissive_color"].value = cpu_mat.effective_emissive
+            prog["u_roughness"].value = cpu_mat.roughness_factor
+            prog["u_alpha_cutoff"].value = cpu_mat.alpha_cutoff if cpu_mat.alpha_mode == "MASK" else -1.0
+
+            if mat.base_color_tex is not None:
+                mat.base_color_tex.use(location=0)
+                prog["u_has_base_color_tex"].value = 1
+            else:
+                self._white_tex.use(location=0)
+                prog["u_has_base_color_tex"].value = 0
+
+            if mat.emissive_tex is not None:
+                mat.emissive_tex.use(location=1)
+                prog["u_has_emissive_tex"].value = 1
+            else:
+                self._white_tex.use(location=1)
+                prog["u_has_emissive_tex"].value = 0
+
+            vao = prim.get_vao(ctx, prog)
+            vao.render(moderngl.TRIANGLES)
+            stats.draw_calls += 1
+            stats.triangles += prim.index_count // 3
+
+        def submit_mesh(mesh: GPUMesh, model: glm.mat4, center_world: glm.vec3) -> None:
+            for prim in mesh.primitives:
+                mat = resources.get_material(prim.material_index)
+                if mat.cpu.alpha_mode == "BLEND":
+                    dist_sq = float(glm.length2(center_world - cam.position))
+                    transparent_queue.append((dist_sq, model, prim, mat))
+                else:
+                    draw_primitive(model, prim, mat)
+
+        # --- Pass 1: Opaque & MASK WorldObjects ---
+        for obj in scene.objects.values():
+            if not obj.visible:
+                continue
+            gpu_mesh = self._resolve_object_mesh(obj, resources)
+            if gpu_mesh is None or not gpu_mesh.primitives:
+                continue
+            model = self._resolve_object_model_matrix(obj, scene, resources)
+            center = (
+                (obj.aabb.min_pt + obj.aabb.max_pt) * 0.5
+                if obj.aabb is not None
+                else glm.vec3(model[3].x, model[3].y, model[3].z)
+            )
+            stats.visible_objects += 1
+            submit_mesh(gpu_mesh, model, center)
+
+        # --- Pass 1b: Embedded characters (bind-pose render until Phase 4 skinning) ---
+        for char in scene.characters.values():
+            if not char.visible:
+                continue
+            char_ref = resources.character_meshes.get(char.name)
+            if char_ref is None:
+                continue
+            gpu_mesh = resources.meshes[char_ref.mesh_index]
+            if not gpu_mesh.primitives:
+                continue
+            # Skinned bind-pose vertices in L2/L3/F already carry initial world transform;
+            # multiplying by (current * inverse(initial)) yields identity at rest and moves cleanly if mutated.
+            model = char.transform.matrix() * glm.inverse(char_ref.initial_world_matrix)
+            stats.visible_objects += 1
+            submit_mesh(gpu_mesh, model, char.transform.position)
+
+        # --- Pass 2: Transparent (BLEND) primitives sorted back-to-front ---
+        if transparent_queue:
+            transparent_queue.sort(key=lambda item: item[0], reverse=True)
+            ctx.enable(moderngl.BLEND)
+            ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
+            ctx.depth_mask = False
+            for _dist_sq, model, prim, mat in transparent_queue:
+                draw_primitive(model, prim, mat)
+                stats.transparent_draws += 1
+            ctx.depth_mask = True
+            ctx.disable(moderngl.BLEND)
+
+        # --- Pass 3: Debug wireframe overlay (F1) ---
+        if debug_overlay is not None and debug_overlay.enabled:
+            stats.debug_lines = self._render_debug_overlay(
+                scene,
+                view,
+                proj,
+                debug_overlay,
+                selected_object_name,
+            )
+
+        return stats
+
+    def invalidate_debug_cache(self) -> None:
+        """Force the cached debug wireframe VBO to rebuild on the next F1 frame."""
+        self._debug_cache_key = None
+
+    def release(self) -> None:
+        self._release_debug_buffers()
+        self._sel_vao.release()
+        self._sel_vbo.release()
+        self._white_tex.release()
+        self._line_prog.release()
+        self._mesh_prog.release()
+
+    # --- Internal helpers ---
+
+    @staticmethod
+    def _resolve_object_mesh(obj: WorldObject, resources: GPUResources) -> GPUMesh | None:
+        if obj.active_variant is not None:
+            var_ref = resources.variants.get(obj.active_variant)
+            if var_ref is not None:
+                return resources.meshes[var_ref.mesh_index]
+        mesh_idx = resources.object_meshes.get(obj.name)
+        if mesh_idx is None:
+            return None
+        return resources.meshes[mesh_idx]
+
+    @staticmethod
+    def _resolve_object_model_matrix(
+        obj: WorldObject,
+        scene: LevelScene,
+        resources: GPUResources,
+    ) -> glm.mat4:
+        model = obj.transform.matrix()
+        link = resources.object_parents.get(obj.name)
+        if link is not None:
+            parent_obj = scene.objects.get(link.parent_name)
+            if parent_obj is not None:
+                parent_delta = parent_obj.transform.matrix() * glm.inverse(link.initial_parent_matrix)
+                return parent_delta * model
+        return model
+
+    def _compute_debug_cache_key(
+        self,
+        scene: LevelScene,
+        flags: DebugOverlayFlags,
+    ) -> tuple[object, ...]:
+        col_mask = tuple((name, col.enabled) for name, col in scene.colliders.items())
+        trig_mask = tuple((name, trig.triggered) for name, trig in scene.triggers.items())
+        light_mask = tuple((name, light.enabled) for name, light in scene.lights.items())
+        return (id(scene), scene.level_id, flags.cache_signature(), col_mask, trig_mask, light_mask)
+
+    def _ensure_debug_buffers(self, scene: LevelScene, flags: DebugOverlayFlags) -> None:
+        key = self._compute_debug_cache_key(scene, flags)
+        if key == self._debug_cache_key:
+            return
+
+        self._release_debug_buffers()
+        verts = build_debug_overlay_vertices(scene, flags)
+        self._debug_vert_count = len(verts)
+        if self._debug_vert_count > 0:
+            self._debug_vbo = self._ctx.buffer(verts.tobytes())
+            self._debug_vao = self._ctx.vertex_array(
+                self._line_prog,
+                [(self._debug_vbo, "3f 3f", "in_position", "in_color")],
+            )
+        self._debug_cache_key = key
+
+    def _render_debug_overlay(
+        self,
+        scene: LevelScene,
+        view: glm.mat4,
+        proj: glm.mat4,
+        flags: DebugOverlayFlags,
+        selected_object_name: str | None,
+    ) -> int:
+        import moderngl
+
+        self._ensure_debug_buffers(scene, flags)
+        line_count = 0
+
+        identity = glm.mat4(1.0)
+        self._line_prog["u_model"].write(identity.to_bytes())
+        self._line_prog["u_view"].write(view.to_bytes())
+        self._line_prog["u_proj"].write(proj.to_bytes())
+
+        if self._debug_vao is not None and self._debug_vert_count > 0:
+            self._ctx.enable(moderngl.DEPTH_TEST)
+            self._debug_vao.render(moderngl.LINES)
+            line_count += self._debug_vert_count // 2
+
+        if flags.show_selected_aabb and selected_object_name:
+            sel_obj = scene.objects.get(selected_object_name)
+            if sel_obj is not None and sel_obj.aabb is not None:
+                box_verts = build_aabb_wireframe_vertices(sel_obj.aabb, (1.0, 0.96, 0.35))
+                self._sel_vbo.write(box_verts.tobytes())
+                self._ctx.disable(moderngl.DEPTH_TEST)
+                self._sel_vao.render(moderngl.LINES)
+                self._ctx.enable(moderngl.DEPTH_TEST)
+                line_count += 12
+
+        return line_count
+
+    def _release_debug_buffers(self) -> None:
+        if self._debug_vao is not None:
+            self._debug_vao.release()
+            self._debug_vao = None
+        if self._debug_vbo is not None:
+            self._debug_vbo.release()
+            self._debug_vbo = None
+        self._debug_vert_count = 0
+        self._debug_cache_key = None
