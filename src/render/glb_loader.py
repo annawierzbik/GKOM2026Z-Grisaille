@@ -138,6 +138,7 @@ class CPUMaterial:
     alpha_mode: str = "OPAQUE"  # "OPAQUE" | "MASK" | "BLEND"
     alpha_cutoff: float = 0.5
     double_sided: bool = False
+    is_achromatic: bool = False
     extras: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -610,7 +611,72 @@ def _resolve_texture_ref(gltf: pygltflib.GLTF2, tex_info: Any) -> tuple[int | No
     return (tex.source, tex.sampler)
 
 
-def _load_materials(gltf: pygltflib.GLTF2) -> list[CPUMaterial]:
+def _is_image_achromatic(img: CPUImage) -> bool | None:
+    """Return True if a decoded RGBA image has near-zero color saturation (greyscale texture)."""
+    if img.rgba_bytes is None or img.width <= 0 or img.height <= 0:
+        return None
+    arr = np.frombuffer(img.rgba_bytes, dtype=np.uint8).reshape(img.height, img.width, 4)
+    step = max(1, min(img.width, img.height) // 64)
+    sample = arr[::step, ::step]
+    alpha_mask = sample[..., 3] > 16
+    if not np.any(alpha_mask):
+        return True
+    rgb = sample[alpha_mask, :3].astype(np.float32) / 255.0
+    mx = rgb.max(axis=-1)
+    bright_mask = mx > 0.05
+    if not np.any(bright_mask):
+        return True
+    mn = rgb[bright_mask].min(axis=-1)
+    sat = (mx[bright_mask] - mn) / mx[bright_mask]
+    return bool(float(sat.mean()) < 0.12)
+
+
+_ACHROMATIC_NAME_HINTS: tuple[str, ...] = (
+    "grey",
+    "gray",
+    "sketch",
+    "unlit",
+    "empty",
+    "flower_stem",
+    "anchor",
+    "lift",
+    "torch",
+    "star_mat",
+    "moon_mat",
+    "lily_closed",
+    "lily_open",
+    "ivy_window",
+)
+
+
+def _infer_material_achromatic(
+    name: str,
+    base_factor: tuple[float, float, float, float],
+    base_tex: int | None,
+    emissive_factor: tuple[float, float, float],
+    images: list[CPUImage],
+) -> bool:
+    lower = name.lower()
+    # Keep metallic lantern cages dark iron instead of tinting them with glass paint color.
+    if lower.endswith("_iron") or "_iron." in lower:
+        return False
+    if name == "paint" or name.startswith("paint.") or "grey_paintable" in lower:
+        return True
+    if max(emissive_factor) - min(emissive_factor) > 0.08:
+        return False
+    bc_rgb = base_factor[:3]
+    if max(bc_rgb) - min(bc_rgb) > 0.08:
+        return False
+    if base_tex is None:
+        return True
+    if 0 <= base_tex < len(images):
+        measured = _is_image_achromatic(images[base_tex])
+        if measured is not None:
+            return measured
+    return any(hint in lower for hint in _ACHROMATIC_NAME_HINTS)
+
+
+def _load_materials(gltf: pygltflib.GLTF2, images: list[CPUImage]) -> list[CPUMaterial]:
     materials: list[CPUMaterial] = []
     for idx, mat in enumerate(gltf.materials or []):
         pbr = mat.pbrMetallicRoughness
@@ -640,11 +706,13 @@ def _load_materials(gltf: pygltflib.GLTF2) -> list[CPUMaterial]:
 
         metallic = float(pbr.metallicFactor) if (pbr and pbr.metallicFactor is not None) else 0.0
         roughness = float(pbr.roughnessFactor) if (pbr and pbr.roughnessFactor is not None) else 0.85
+        mat_name = mat.name or f"material_{idx}"
+        is_achromatic = _infer_material_achromatic(mat_name, base_factor, base_tex, emissive_factor, images)
 
         materials.append(
             CPUMaterial(
                 index=idx,
-                name=mat.name or f"material_{idx}",
+                name=mat_name,
                 base_color_factor=base_factor,
                 base_color_texture=base_tex,
                 base_color_sampler=base_samp,
@@ -660,6 +728,7 @@ def _load_materials(gltf: pygltflib.GLTF2) -> list[CPUMaterial]:
                 alpha_mode=mat.alphaMode or "OPAQUE",
                 alpha_cutoff=float(mat.alphaCutoff) if mat.alphaCutoff is not None else 0.5,
                 double_sided=bool(mat.doubleSided),
+                is_achromatic=is_achromatic,
                 extras=dict(mat.extras) if isinstance(mat.extras, dict) else {},
             )
         )
@@ -854,7 +923,7 @@ def load_glb_cpu(
 
     images = _load_images(gltf, blob, glb_path.parent, decode_images=decode_images)
     samplers = _load_samplers(gltf)
-    materials = _load_materials(gltf)
+    materials = _load_materials(gltf, images)
     meshes = _load_meshes(gltf, blob)
 
     # Identify skeleton joint nodes and their armature roots so bones are never routed as markers.

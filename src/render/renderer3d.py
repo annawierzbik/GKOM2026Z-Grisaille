@@ -1,18 +1,18 @@
-"""Phase 2 basic 3D scene renderer and F1 debug wireframe overlay (ModernGL 3.3 Core)."""
+"""3D scene renderer (Grisaille shader, multi-light Blinn-Phong, Normal Mapping, F1 debug overlay)."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from pyglm import glm
 
 from src.core.scene import LevelScene, LightObject, TriggerZone, WorldObject
-from src.core.types import AABB, CollisionMesh, Transform
-from src.render.glb_loader import GPUMaterial, GPUMesh, GPUPrimitive, GPUResources
+from src.core.types import AABB, CollisionMesh, Color, ObjectState, Transform
+from src.render.glb_loader import CPUMaterial, GPUMaterial, GPUMesh, GPUPrimitive, GPUResources
 
 if TYPE_CHECKING:
     import moderngl
@@ -20,13 +20,43 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHADERS_DIR = REPO_ROOT / "shaders"
 
-# Subtle per-level clear colors (used before Phase 3 cubemap skybox is added).
+# Must match `#define MAX_LIGHTS 24` in shaders/grisaille.frag.
+MAX_LIGHTS: int = 24
+
+# Subtle per-level clear colors (until Step 3.2 adds the cubemap skybox).
 _LEVEL_CLEAR_COLORS: dict[str, tuple[float, float, float, float]] = {
     "L1": (0.12, 0.15, 0.20, 1.0),
-    "L2": (0.14, 0.09, 0.09, 1.0),
+    "L2": (0.11, 0.08, 0.09, 1.0),
     "L3": (0.07, 0.11, 0.15, 1.0),
     "F": (0.06, 0.07, 0.13, 1.0),
 }
+
+# Painterly gothic pigment sRGB colors for the 6 game emotions + neutral grey.
+PAINT_COLOR_SRGB: dict[Color, tuple[float, float, float]] = {
+    Color.NONE: (0.58, 0.58, 0.60),
+    Color.YELLOW: (0.96, 0.78, 0.26),
+    Color.RED: (0.84, 0.20, 0.18),
+    Color.BLUE: (0.26, 0.46, 0.88),
+    Color.GREEN: (0.28, 0.70, 0.34),
+    Color.ORANGE: (0.95, 0.48, 0.18),
+    Color.VIOLET: (0.58, 0.32, 0.78),
+}
+
+_OBJECT_STATE_CODE: dict[ObjectState, int] = {
+    ObjectState.SKETCH: 0,
+    ObjectState.GREY: 1,
+    ObjectState.PAINTED: 2,
+}
+
+_LUMINOUS_PAINT_NAME_TOKENS: tuple[str, ...] = (
+    "window",
+    "lantern",
+    "sun",
+    "star",
+    "moon",
+    "torch",
+    "channel",
+)
 
 _AABB_EDGE_INDICES: tuple[tuple[int, int], ...] = (
     (0, 1),
@@ -44,6 +74,58 @@ _AABB_EDGE_INDICES: tuple[tuple[int, int], ...] = (
 )
 
 _PATROL_NUM_RE = re.compile(r"^LADY_PATROL_(\d+)$")
+_FLOAT_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
+
+
+@dataclass(frozen=True)
+class LevelLightingPreset:
+    """Base ambient hemisphere and subtle directional fill for a level."""
+
+    ambient_sky: tuple[float, float, float]
+    ambient_ground: tuple[float, float, float]
+    dir_light_dir: tuple[float, float, float]
+    dir_light_color: tuple[float, float, float]
+
+
+_LEVEL_LIGHTING_PRESETS: dict[str, LevelLightingPreset] = {
+    "L1": LevelLightingPreset(
+        ambient_sky=(0.24, 0.28, 0.36),
+        ambient_ground=(0.10, 0.11, 0.12),
+        dir_light_dir=(0.40, 0.84, 0.36),
+        dir_light_color=(0.30, 0.31, 0.34),
+    ),
+    "L2": LevelLightingPreset(
+        ambient_sky=(0.11, 0.10, 0.14),
+        ambient_ground=(0.04, 0.04, 0.05),
+        dir_light_dir=(-0.35, 0.78, 0.50),
+        dir_light_color=(0.16, 0.14, 0.18),
+    ),
+    "L3": LevelLightingPreset(
+        ambient_sky=(0.14, 0.19, 0.24),
+        ambient_ground=(0.06, 0.08, 0.09),
+        dir_light_dir=(0.30, 0.85, -0.42),
+        dir_light_color=(0.18, 0.22, 0.26),
+    ),
+    "F": LevelLightingPreset(
+        ambient_sky=(0.12, 0.15, 0.25),
+        ambient_ground=(0.05, 0.06, 0.09),
+        dir_light_dir=(0.45, 0.80, -0.38),
+        dir_light_color=(0.18, 0.21, 0.30),
+    ),
+}
+
+_DEFAULT_LIGHTING_PRESET = _LEVEL_LIGHTING_PRESETS["L1"]
+
+
+@dataclass(frozen=True)
+class _DrawShadingState:
+    uv_offset: tuple[float, float]
+    object_state: int
+    paint_color: tuple[float, float, float]
+    apply_paint_tint: bool
+    paint_emissive: float
+    is_color_interactive: bool
+    preserve_color: bool
 
 
 @dataclass
@@ -70,6 +152,7 @@ class RenderStats:
     visible_objects: int = 0
     transparent_draws: int = 0
     debug_lines: int = 0
+    active_lights: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -78,7 +161,159 @@ class RenderStats:
             "visible_objects": self.visible_objects,
             "transparent_draws": self.transparent_draws,
             "debug_lines": self.debug_lines,
+            "active_lights": self.active_lights,
         }
+
+
+# ---------------------------------------------------------------------------
+# Pure CPU Grisaille shader helpers (OpenGL-free, unit-testable)
+# ---------------------------------------------------------------------------
+
+
+def get_level_lighting_preset(level_id: str) -> LevelLightingPreset:
+    """Return base ambient & directional fill preset for a level ID."""
+    return _LEVEL_LIGHTING_PRESETS.get(level_id.upper(), _DEFAULT_LIGHTING_PRESET)
+
+
+def color_to_linear_rgb(color: Color) -> tuple[float, float, float]:
+    """Convert a game `Color` enum value to linear RGB for shader uniforms."""
+    r, g, b = PAINT_COLOR_SRGB.get(color, PAINT_COLOR_SRGB[Color.NONE])
+    return (r**2.2, g**2.2, b**2.2)
+
+
+def object_state_to_int(state: ObjectState) -> int:
+    """Map `ObjectState` to `u_object_state` (`0=SKETCH, 1=GREY, 2=PAINTED`)."""
+    return _OBJECT_STATE_CODE.get(state, 1)
+
+
+def is_color_interactive_object(obj: WorldObject) -> bool:
+    """True when an object is a colour source, paintable object, or L2 crack channel."""
+    if obj.extras.get("color_source") or obj.extras.get("paintable"):
+        return True
+    return "channel" in obj.name.lower()
+
+
+def should_apply_paint_tint(obj: WorldObject, mat: CPUMaterial) -> bool:
+    """Return True if `obj.painted_color` should tint this primitive's surface."""
+    if obj.state is not ObjectState.PAINTED or obj.painted_color is Color.NONE:
+        return False
+    if mat.is_paint_material or mat.is_grey_paintable:
+        return True
+    return bool(not obj.extras.get("color_source") and mat.is_achromatic)
+
+
+def compute_paint_emissive(obj: WorldObject, mat: CPUMaterial, *, apply_tint: bool) -> float:
+    """Return extra linear self-illumination strength for painted tintable materials."""
+    if not apply_tint:
+        return 0.0
+    lower_mat = mat.name.lower()
+    lower_obj = obj.name.lower()
+    if mat.is_paint_material or "unlit" in lower_mat or any(tok in lower_obj for tok in _LUMINOUS_PAINT_NAME_TOKENS):
+        return 0.55
+    return 0.10
+
+
+def should_preserve_grey_color(obj: WorldObject, mat: CPUMaterial) -> bool:
+    """Return True for world clues/emissives that keep color even in `GREY` state."""
+    if mat.is_reflection:
+        return True
+    return bool(not is_color_interactive_object(obj) and any(c > 0.0 for c in mat.effective_emissive))
+
+
+def compute_uv_offset(extras: dict[str, Any], elapsed_time: float) -> tuple[float, float]:
+    """Compute per-frame `(du, dv)` UV animation offset from glTF `extras`.
+
+    Supports:
+    - `uv_scroll`: e.g. `"x, 0.05 per second"` on `L1_water`, `(vx, vy)` tuple/list, or `{"x": ..., "y": ...}`.
+    - `frames`: e.g. `4` on `L1_window_lady` (UVs already span `[0, 1/frames]`, so stepping adds `idx / frames`).
+    """
+    du = 0.0
+    dv = 0.0
+
+    scroll = extras.get("uv_scroll")
+    if scroll is not None:
+        vx, vy = 0.0, 0.0
+        if isinstance(scroll, str):
+            lower = scroll.strip().lower()
+            nums = _FLOAT_RE.findall(lower)
+            speed = float(nums[0]) if nums else 0.0
+            if lower.startswith(("y", "v")):
+                vy = speed
+            else:
+                vx = speed
+        elif isinstance(scroll, (list, tuple)) and len(scroll) >= 2:
+            vx, vy = float(scroll[0]), float(scroll[1])
+        elif isinstance(scroll, dict):
+            vx = float(scroll.get("x", scroll.get("u", 0.0)))
+            vy = float(scroll.get("y", scroll.get("v", 0.0)))
+
+        if vx != 0.0:
+            du += (vx * elapsed_time) % 1.0
+        if vy != 0.0:
+            dv += (vy * elapsed_time) % 1.0
+
+    raw_frames = extras.get("frames")
+    if raw_frames is not None:
+        try:
+            n_frames = int(raw_frames)
+        except (TypeError, ValueError):
+            n_frames = 0
+        if n_frames > 1:
+            try:
+                fps = float(extras.get("fps", 1.2))
+            except (TypeError, ValueError):
+                fps = 1.2
+            frame_idx = int(max(0.0, elapsed_time) * max(fps, 0.0)) % n_frames
+            du += frame_idx / float(n_frames)
+
+    return (du, dv)
+
+
+def pack_scene_lights(
+    lights: dict[str, LightObject],
+    camera_pos: glm.vec3,
+    *,
+    max_lights: int = MAX_LIGHTS,
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """Pack enabled `LevelScene.lights` into uniform arrays for `grisaille.frag`.
+
+    Returns `(active_count, pos_radius[max_lights, 4], color_intensity[max_lights, 4])`.
+    Global/wide lights (`radius >= 50 m`) are prioritized first, then nearest lights to `camera_pos`.
+    """
+    pos_radius = np.zeros((max_lights, 4), dtype=np.float32)
+    color_intensity = np.zeros((max_lights, 4), dtype=np.float32)
+
+    enabled = [
+        light
+        for light in lights.values()
+        if light.enabled and light.intensity > 0.0 and light.radius > 0.0
+    ]
+    if not enabled:
+        return (0, pos_radius, color_intensity)
+
+    if len(enabled) > max_lights:
+        enabled.sort(
+            key=lambda l: (
+                0 if l.radius >= 50.0 else 1,
+                float(glm.length2(l.position - camera_pos)),
+                l.name,
+            )
+        )
+        enabled = enabled[:max_lights]
+
+    for idx, light in enumerate(enabled):
+        pos_radius[idx, 0] = float(light.position.x)
+        pos_radius[idx, 1] = float(light.position.y)
+        pos_radius[idx, 2] = float(light.position.z)
+        pos_radius[idx, 3] = float(light.radius)
+
+        # Gentle gamma linearization gives richer warm gold / ember red / cold blue light pools.
+        color_intensity[idx, 0] = max(0.0, float(light.color.x)) ** 1.8
+        color_intensity[idx, 1] = max(0.0, float(light.color.y)) ** 1.8
+        color_intensity[idx, 2] = max(0.0, float(light.color.z)) ** 1.8
+        color_intensity[idx, 3] = float(light.intensity)
+
+    return (len(enabled), pos_radius, color_intensity)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +365,6 @@ def build_collider_wireframe_vertices(colliders: dict[str, CollisionMesh]) -> np
 
         tris = col.triangles  # (T, 3, 3)
         t_count = len(tris)
-        # 3 edges per triangle -> 6 endpoints per triangle.
         edges = np.empty((t_count, 6, 3), dtype=np.float32)
         edges[:, 0, :] = tris[:, 0, :]
         edges[:, 1, :] = tris[:, 1, :]
@@ -159,7 +393,6 @@ def build_triggers_wireframe_vertices(triggers: dict[str, TriggerZone]) -> np.nd
         rgb = (0.30, 1.0, 0.45) if trig.triggered else (1.0, 0.82, 0.18)
         chunks.append(build_aabb_wireframe_vertices(trig.aabb, rgb))
 
-        # Floor diagonal cross makes trigger volumes easy to spot inside dense colliders.
         mn, mx = trig.aabb.min_pt, trig.aabb.max_pt
         y_floor = mn.y + 0.03
         diag = np.array(
@@ -208,7 +441,6 @@ def build_markers_wireframe_vertices(markers: dict[str, Transform]) -> np.ndarra
         add_seg((p.x, y_base, p.z - arm), (p.x, y_base, p.z + arm), rgb)
         add_seg((p.x, p.y, p.z), (p.x, p.y + height, p.z), rgb)
 
-    # Connect LADY_PATROL_1..N in order (closed loop) so the patrol route is immediately readable.
     if len(patrol_points) >= 2:
         patrol_points.sort(key=lambda item: item[0])
         route_rgb = (1.0, 0.42, 0.28)
@@ -288,22 +520,23 @@ def build_debug_overlay_vertices(scene: LevelScene, flags: DebugOverlayFlags) ->
 
 
 class Renderer3D:
-    """Basic lit 3D renderer + cached F1 debug wireframe overlay."""
+    """Grisaille 3D renderer (multi-light Blinn-Phong, Normal Mapping, states) + F1 debug overlay."""
 
     def __init__(self, ctx: moderngl.Context, shaders_dir: Path = SHADERS_DIR) -> None:
         self._ctx = ctx
         self._shaders_dir = shaders_dir
 
-        mesh_vert = (shaders_dir / "mesh_basic.vert").read_text(encoding="utf-8")
-        mesh_frag = (shaders_dir / "mesh_basic.frag").read_text(encoding="utf-8")
-        self._mesh_prog = ctx.program(vertex_shader=mesh_vert, fragment_shader=mesh_frag)
+        grisaille_vert = (shaders_dir / "grisaille.vert").read_text(encoding="utf-8")
+        grisaille_frag = (shaders_dir / "grisaille.frag").read_text(encoding="utf-8")
+        self._grisaille_prog = ctx.program(vertex_shader=grisaille_vert, fragment_shader=grisaille_frag)
 
         line_vert = (shaders_dir / "debug_line.vert").read_text(encoding="utf-8")
         line_frag = (shaders_dir / "debug_line.frag").read_text(encoding="utf-8")
         self._line_prog = ctx.program(vertex_shader=line_vert, fragment_shader=line_frag)
 
-        # Fallback 1x1 white texture so texture units always hold a valid bound texture.
+        # Fallback 1x1 textures so every sampler unit always holds a valid texture binding.
         self._white_tex = ctx.texture((1, 1), 4, bytes((255, 255, 255, 255)))
+        self._flat_normal_tex = ctx.texture((1, 1), 4, bytes((128, 128, 255, 255)))
 
         # Cached static debug wireframe GPU buffers (rebuilt only when level/flags/states change).
         self._debug_vbo: moderngl.Buffer | None = None
@@ -324,6 +557,8 @@ class Renderer3D:
         resources: GPUResources,
         aspect_ratio: float,
         *,
+        elapsed_time: float = 0.0,
+        normal_mapping: bool = True,
         debug_overlay: DebugOverlayFlags | None = None,
         selected_object_name: str | None = None,
     ) -> RenderStats:
@@ -347,17 +582,32 @@ class Renderer3D:
         view = glm.lookAt(cam.position, target, glm.vec3(0.0, 1.0, 0.0))
         proj = glm.perspective(glm.radians(cam.fov_deg), max(aspect_ratio, 1e-4), cam.near, cam.far)
 
-        prog = self._mesh_prog
+        preset = get_level_lighting_preset(scene.level_id)
+        num_lights, light_pos_radius, light_color_intensity = pack_scene_lights(scene.lights, cam.position)
+        stats.active_lights = num_lights
+
+        prog = self._grisaille_prog
         prog["u_view"].write(view.to_bytes())
         prog["u_proj"].write(proj.to_bytes())
         prog["u_camera_pos"].write(cam.position.to_bytes())
         prog["u_base_color_tex"].value = 0
         prog["u_emissive_tex"].value = 1
+        prog["u_normal_tex"].value = 2
+        prog["u_normal_mapping_enabled"].value = 1 if normal_mapping else 0
+        prog["u_level_saturation"].value = max(0.0, min(1.0, float(scene.level_saturation)))
+
+        prog["u_ambient_sky"].value = preset.ambient_sky
+        prog["u_ambient_ground"].value = preset.ambient_ground
+        prog["u_dir_light_dir"].value = preset.dir_light_dir
+        prog["u_dir_light_color"].value = preset.dir_light_color
+        prog["u_num_lights"].value = num_lights
+        prog["u_light_pos_radius"].write(light_pos_radius.tobytes())
+        prog["u_light_color_intensity"].write(light_color_intensity.tobytes())
 
         cull_enabled = False
         ctx.disable(moderngl.CULL_FACE)
 
-        transparent_queue: list[tuple[float, glm.mat4, GPUPrimitive, GPUMaterial]] = []
+        transparent_queue: list[tuple[float, glm.mat4, GPUPrimitive, GPUMaterial, _DrawShadingState]] = []
 
         def set_cull(double_sided: bool) -> None:
             nonlocal cull_enabled
@@ -369,15 +619,29 @@ class Renderer3D:
                     ctx.disable(moderngl.CULL_FACE)
                 cull_enabled = want_cull
 
-        def draw_primitive(model: glm.mat4, prim: GPUPrimitive, mat: GPUMaterial) -> None:
+        def draw_primitive(
+            model: glm.mat4,
+            prim: GPUPrimitive,
+            mat: GPUMaterial,
+            shading: _DrawShadingState,
+        ) -> None:
             cpu_mat = mat.cpu
             set_cull(cpu_mat.double_sided)
 
             prog["u_model"].write(model.to_bytes())
+            prog["u_uv_offset"].value = shading.uv_offset
             prog["u_base_color_factor"].value = cpu_mat.base_color_factor
             prog["u_emissive_color"].value = cpu_mat.effective_emissive
             prog["u_roughness"].value = cpu_mat.roughness_factor
             prog["u_alpha_cutoff"].value = cpu_mat.alpha_cutoff if cpu_mat.alpha_mode == "MASK" else -1.0
+            prog["u_normal_scale"].value = cpu_mat.normal_scale
+
+            prog["u_object_state"].value = shading.object_state
+            prog["u_paint_color"].value = shading.paint_color
+            prog["u_apply_paint_tint"].value = 1 if shading.apply_paint_tint else 0
+            prog["u_paint_emissive"].value = shading.paint_emissive
+            prog["u_is_color_interactive"].value = 1 if shading.is_color_interactive else 0
+            prog["u_preserve_color"].value = 1 if shading.preserve_color else 0
 
             if mat.base_color_tex is not None:
                 mat.base_color_tex.use(location=0)
@@ -393,19 +657,60 @@ class Renderer3D:
                 self._white_tex.use(location=1)
                 prog["u_has_emissive_tex"].value = 0
 
+            if mat.normal_tex is not None:
+                mat.normal_tex.use(location=2)
+                prog["u_has_normal_tex"].value = 1
+            else:
+                self._flat_normal_tex.use(location=2)
+                prog["u_has_normal_tex"].value = 0
+
             vao = prim.get_vao(ctx, prog)
             vao.render(moderngl.TRIANGLES)
             stats.draw_calls += 1
             stats.triangles += prim.index_count // 3
 
-        def submit_mesh(mesh: GPUMesh, model: glm.mat4, center_world: glm.vec3) -> None:
+        def submit_world_object(obj: WorldObject, mesh: GPUMesh, model: glm.mat4, center_world: glm.vec3) -> None:
+            uv_offset = compute_uv_offset(obj.extras, elapsed_time)
+            state_code = object_state_to_int(obj.state)
+            paint_rgb = color_to_linear_rgb(obj.painted_color)
+            color_interactive = is_color_interactive_object(obj)
+
+            for prim in mesh.primitives:
+                mat = resources.get_material(prim.material_index)
+                apply_tint = should_apply_paint_tint(obj, mat.cpu)
+                shading = _DrawShadingState(
+                    uv_offset=uv_offset,
+                    object_state=state_code,
+                    paint_color=paint_rgb,
+                    apply_paint_tint=apply_tint,
+                    paint_emissive=compute_paint_emissive(obj, mat.cpu, apply_tint=apply_tint),
+                    is_color_interactive=color_interactive,
+                    preserve_color=should_preserve_grey_color(obj, mat.cpu),
+                )
+                if mat.cpu.alpha_mode == "BLEND":
+                    dist_sq = float(glm.length2(center_world - cam.position))
+                    transparent_queue.append((dist_sq, model, prim, mat, shading))
+                else:
+                    draw_primitive(model, prim, mat, shading)
+
+        def submit_character_mesh(mesh: GPUMesh, model: glm.mat4, center_world: glm.vec3) -> None:
+            # Characters (Lucienne, Lady, Ophelia with red poppies, L2_horse) keep their native colors.
+            char_shading = _DrawShadingState(
+                uv_offset=(0.0, 0.0),
+                object_state=1,
+                paint_color=(1.0, 1.0, 1.0),
+                apply_paint_tint=False,
+                paint_emissive=0.0,
+                is_color_interactive=False,
+                preserve_color=True,
+            )
             for prim in mesh.primitives:
                 mat = resources.get_material(prim.material_index)
                 if mat.cpu.alpha_mode == "BLEND":
                     dist_sq = float(glm.length2(center_world - cam.position))
-                    transparent_queue.append((dist_sq, model, prim, mat))
+                    transparent_queue.append((dist_sq, model, prim, mat, char_shading))
                 else:
-                    draw_primitive(model, prim, mat)
+                    draw_primitive(model, prim, mat, char_shading)
 
         # --- Pass 1: Opaque & MASK WorldObjects ---
         for obj in scene.objects.values():
@@ -421,7 +726,7 @@ class Renderer3D:
                 else glm.vec3(model[3].x, model[3].y, model[3].z)
             )
             stats.visible_objects += 1
-            submit_mesh(gpu_mesh, model, center)
+            submit_world_object(obj, gpu_mesh, model, center)
 
         # --- Pass 1b: Embedded characters (bind-pose render until Phase 4 skinning) ---
         for char in scene.characters.values():
@@ -433,11 +738,9 @@ class Renderer3D:
             gpu_mesh = resources.meshes[char_ref.mesh_index]
             if not gpu_mesh.primitives:
                 continue
-            # Skinned bind-pose vertices in L2/L3/F already carry initial world transform;
-            # multiplying by (current * inverse(initial)) yields identity at rest and moves cleanly if mutated.
             model = char.transform.matrix() * glm.inverse(char_ref.initial_world_matrix)
             stats.visible_objects += 1
-            submit_mesh(gpu_mesh, model, char.transform.position)
+            submit_character_mesh(gpu_mesh, model, char.transform.position)
 
         # --- Pass 2: Transparent (BLEND) primitives sorted back-to-front ---
         if transparent_queue:
@@ -445,8 +748,8 @@ class Renderer3D:
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
             ctx.depth_mask = False
-            for _dist_sq, model, prim, mat in transparent_queue:
-                draw_primitive(model, prim, mat)
+            for _dist_sq, model, prim, mat, shading in transparent_queue:
+                draw_primitive(model, prim, mat, shading)
                 stats.transparent_draws += 1
             ctx.depth_mask = True
             ctx.disable(moderngl.BLEND)
@@ -471,9 +774,10 @@ class Renderer3D:
         self._release_debug_buffers()
         self._sel_vao.release()
         self._sel_vbo.release()
+        self._flat_normal_tex.release()
         self._white_tex.release()
         self._line_prog.release()
-        self._mesh_prog.release()
+        self._grisaille_prog.release()
 
     # --- Internal helpers ---
 

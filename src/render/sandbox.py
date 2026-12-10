@@ -31,20 +31,26 @@ if TYPE_CHECKING:
     import moderngl
 
 # Standard GLFW integer key / mouse-button codes (kept here so CPU tests need no GLFW import).
+KEY_MINUS = 45
 KEY_0 = 48
 KEY_1 = 49
 KEY_2 = 50
 KEY_3 = 51
 KEY_4 = 52
-KEY_W = 87
+KEY_EQUAL = 61
 KEY_A = 65
-KEY_S = 83
+KEY_C = 67
 KEY_D = 68
-KEY_F = 70
-KEY_Q = 81
 KEY_E = 69
+KEY_F = 70
+KEY_L = 76
 KEY_M = 77
+KEY_N = 78
+KEY_Q = 81
 KEY_R = 82
+KEY_S = 83
+KEY_W = 87
+KEY_X = 88
 KEY_ESCAPE = 256
 KEY_TAB = 258
 KEY_F1 = 290
@@ -53,6 +59,24 @@ KEY_F12 = 301
 KEY_LEFT_SHIFT = 340
 KEY_RIGHT_SHIFT = 344
 MOUSE_BUTTON_RIGHT = 1
+
+_STATE_CYCLE: tuple[ObjectState, ...] = (
+    ObjectState.SKETCH,
+    ObjectState.GREY,
+    ObjectState.PAINTED,
+)
+
+_COLOR_CYCLE: tuple[Color, ...] = (
+    Color.NONE,
+    Color.YELLOW,
+    Color.RED,
+    Color.BLUE,
+    Color.GREEN,
+    Color.ORANGE,
+    Color.VIOLET,
+)
+
+_LIGHT_MODES: tuple[str, ...] = ("DEFAULT", "ALL_ON", "ALL_OFF")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHADERS_DIR = REPO_ROOT / "shaders"
@@ -270,6 +294,8 @@ def build_capture_metadata(
     camera_pitch_deg: float,
     selected_object_name: str | None = None,
     debug_overlay: bool = False,
+    normal_mapping: bool = True,
+    light_mode: str = "DEFAULT",
     render_stats: RenderStats | None = None,
 ) -> dict[str, Any]:
     """Build a JSON-serializable diagnostic frame snapshot."""
@@ -302,6 +328,8 @@ def build_capture_metadata(
         "level_id": scene.level_id,
         "fps": round(float(fps), 2),
         "debug_overlay": debug_overlay,
+        "normal_mapping": normal_mapping,
+        "light_mode": light_mode,
         "window": {
             "window_size": [int(window_size[0]), int(window_size[1])],
             "framebuffer_size": [int(framebuffer_size[0]), int(framebuffer_size[1])],
@@ -346,6 +374,8 @@ def save_diagnostic_capture(
     capture_dir: Path = DEFAULT_CAPTURE_DIR,
     selected_object_name: str | None = None,
     debug_overlay: bool = False,
+    normal_mapping: bool = True,
+    light_mode: str = "DEFAULT",
     render_stats: RenderStats | None = None,
 ) -> tuple[Path, Path]:
     """Save a paired PNG framebuffer capture and JSON frame-state dump."""
@@ -368,6 +398,8 @@ def save_diagnostic_capture(
         camera_pitch_deg=free_cam.pitch_deg,
         selected_object_name=selected_object_name,
         debug_overlay=debug_overlay,
+        normal_mapping=normal_mapping,
+        light_mode=light_mode,
         render_stats=render_stats,
     )
     json_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -567,6 +599,9 @@ class SandboxApp:
         self._selectable_names: list[str] = []
         self._selected_index: int = -1
         self._last_stats = RenderStats()
+        self._normal_mapping = True
+        self._light_mode_index = 0
+        self._initial_light_states: dict[str, bool] = {}
 
         self._persistent_cursor_lock = False
         self._elapsed_time = 0.0
@@ -614,6 +649,8 @@ class SandboxApp:
                 f"glows={len(self.resources.glow_meshes)}, chars={len(self.scene.characters)}"
             )
 
+        self._initial_light_states = {name: light.enabled for name, light in self.scene.lights.items()}
+        self._light_mode_index = 0
         self._renderer3d.invalidate_debug_cache()
         self._spawn_pose = camera_pose_for_level(self.scene)
         self.free_cam.set_pose(*self._spawn_pose)
@@ -637,6 +674,8 @@ class SandboxApp:
                     self.scene,
                     self.resources,
                     self.window.aspect_ratio,
+                    elapsed_time=self._elapsed_time,
+                    normal_mapping=self._normal_mapping,
                     debug_overlay=self.debug_overlay,
                     selected_object_name=self.selected_object_name,
                 )
@@ -651,6 +690,8 @@ class SandboxApp:
                     capture_dir=self.capture_dir,
                     selected_object_name=self.selected_object_name,
                     debug_overlay=self.debug_overlay.enabled,
+                    normal_mapping=self._normal_mapping,
+                    light_mode=_LIGHT_MODES[self._light_mode_index],
                     render_stats=self._last_stats,
                 )
                 print(f"[F12] Saved capture: {png_path.name} + {json_path.name}")
@@ -720,6 +761,38 @@ class SandboxApp:
                 )
                 self.free_cam.look_at_point(center, distance=5.5, elevation=2.0)
 
+        if KEY_C in inp.keys_pressed and self.selected_object_name:
+            obj = self.scene.objects.get(self.selected_object_name)
+            if obj is not None:
+                next_idx = (_STATE_CYCLE.index(obj.state) + 1) % len(_STATE_CYCLE)
+                obj.state = _STATE_CYCLE[next_idx]
+                self._print_selected_object()
+
+        if KEY_X in inp.keys_pressed and self.selected_object_name:
+            obj = self.scene.objects.get(self.selected_object_name)
+            if obj is not None:
+                next_idx = (_COLOR_CYCLE.index(obj.painted_color) + 1) % len(_COLOR_CYCLE)
+                obj.painted_color = _COLOR_CYCLE[next_idx]
+                obj.state = ObjectState.GREY if obj.painted_color is Color.NONE else ObjectState.PAINTED
+                self._print_selected_object()
+
+        if KEY_L in inp.keys_pressed and self.scene.lights:
+            self._light_mode_index = (self._light_mode_index + 1) % len(_LIGHT_MODES)
+            mode = _LIGHT_MODES[self._light_mode_index]
+            for name, light in self.scene.lights.items():
+                if mode == "DEFAULT":
+                    light.enabled = self._initial_light_states.get(name, True)
+                elif mode == "ALL_ON":
+                    light.enabled = True
+                else:
+                    light.enabled = False
+            enabled_cnt = sum(1 for light in self.scene.lights.values() if light.enabled)
+            print(f"[L] Light mode: {mode} ({enabled_cnt}/{len(self.scene.lights)} enabled)")
+
+        if KEY_N in inp.keys_pressed:
+            self._normal_mapping = not self._normal_mapping
+            print(f"[N] Normal mapping: {'ON' if self._normal_mapping else 'OFF'}")
+
         if KEY_M in inp.keys_pressed:
             self._persistent_cursor_lock = not self._persistent_cursor_lock
 
@@ -733,6 +806,15 @@ class SandboxApp:
     def _update_scene(self, inp: InputState, dt: float) -> None:
         self.free_cam.update(inp, dt, look_active=self.window.cursor_locked)
         self.free_cam.sync_to_scene_camera(self.scene.camera)
+
+        # Hold `-` / `=` to smoothly sweep global level_saturation between 0.0 (grisaille) and 1.0 (closure).
+        sat_delta = 0.0
+        if KEY_EQUAL in inp.keys_down:
+            sat_delta += 0.65 * dt
+        if KEY_MINUS in inp.keys_down:
+            sat_delta -= 0.65 * dt
+        if sat_delta != 0.0:
+            self.scene.level_saturation = max(0.0, min(1.0, self.scene.level_saturation + sat_delta))
 
         # Gentle rotation on the calibration centre cube when in calibration mode.
         center = self.scene.objects.get("CAL_center_grey")
@@ -761,22 +843,27 @@ class SandboxApp:
         pos = self.scene.camera.position
         lock_label = "LOCKED" if self.window.cursor_locked else "FREE"
         dbg_label = "F1:ON" if self.debug_overlay.enabled else "F1:OFF"
+        nm_label = "NM:ON" if self._normal_mapping else "NM:OFF"
         sel_label = self.selected_object_name or "-"
         self.window.set_title(
             f"Grisaille Sandbox [{self.scene.level_id}] | "
             f"{self.window.fps:5.1f} FPS | "
-            f"DC:{self._last_stats.draw_calls} Tri:{self._last_stats.triangles} | "
-            f"{dbg_label} | Sel:{sel_label} | "
-            f"Cam({pos.x:+.1f},{pos.y:+.1f},{pos.z:+.1f}) | {lock_label}"
+            f"DC:{self._last_stats.draw_calls} L:{self._last_stats.active_lights}/{len(self.scene.lights)} | "
+            f"Sat:{self.scene.level_saturation:.2f} {nm_label} {dbg_label} | "
+            f"Sel:{sel_label} | Cam({pos.x:+.1f},{pos.y:+.1f},{pos.z:+.1f}) | {lock_label}"
         )
 
     @staticmethod
     def _print_controls() -> None:
-        print("Grisaille Sandbox (Phase 2 — GLB Loader + Renderer3D + Debug Overlay)")
+        print("Grisaille Sandbox (Phase 3.1 — Grisaille Shader + Multi-Light Blinn-Phong + Normal Mapping)")
         print("  1 / 2 / 3 / 4      : Load level L1 / L2 / L3 / F")
         print("  0                  : Load Phase 1 calibration scene")
-        print("  F1                 : Toggle debug wireframe (COL_*, TRIGGER_*, LIGHT_*, markers)")
         print("  Tab / Shift+Tab    : Cycle selected interactive object (F to focus camera)")
+        print("  C / X              : Cycle selected object state (SKETCH/GREY/PAINTED) / painted color")
+        print("  - / = (hold)       : Sweep global level_saturation (0.0 grisaille -> 1.0 closure)")
+        print("  L                  : Cycle dynamic lights (DEFAULT -> ALL_ON -> ALL_OFF)")
+        print("  N                  : Toggle Normal Mapping ON / OFF")
+        print("  F1                 : Toggle debug wireframe (COL_*, TRIGGER_*, LIGHT_*, markers)")
         print("  WASD / Q E / Shift : Free-Cam move / down-up / speed boost")
         print("  RMB (hold) or M    : Lock / unlock mouse look")
         print("  Scroll wheel       : Adjust Free-Cam speed")
