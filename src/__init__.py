@@ -1,1 +1,0 @@
-"""Grisaille game package."""

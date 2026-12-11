@@ -54,8 +54,11 @@ They are stored in glTF `extras` and read in Assimp through `aiNode::mMetaData`.
 
 | Property | Meaning |
 |---|---|
-| `paintable` | can be painted; starts grey |
+| `paintable` | can be painted; starts grey or as a sketch |
+| `accepts` | comma-separated colours the object reacts to, e.g. `yellow,red,blue` |
+| `paint_mode` | `tint` (greyscale × painted colour) or `reveal` (own texture appears in full colour) |
 | `color_source` | the player can take a colour from it with the pipette; needs a highlight or outline in the engine |
+| `color` | on colour sources: the colour the pipette takes |
 | `interactive` | the player can interact with it |
 | `state` | initial state: `sketch`, `grey`, `closed`, `lit`, `broken`, `full`/`empty`, … |
 | `accepts`, `effect`, `opens`, `correct_color`, `owner`, `start_direction`, `rotation`, `order` | puzzle logic, described in `docs/level_design.md` |
