@@ -44,6 +44,8 @@ KEY_C = 67
 KEY_D = 68
 KEY_E = 69
 KEY_F = 70
+KEY_G = 71
+KEY_H = 72
 KEY_K = 75
 KEY_L = 76
 KEY_M = 77
@@ -801,6 +803,18 @@ class SandboxApp:
                 obj.state = ObjectState.GREY if obj.painted_color is Color.NONE else ObjectState.PAINTED
                 self._print_selected_object()
 
+        if KEY_G in inp.keys_pressed and self.selected_object_name:
+            obj = self.scene.objects.get(self.selected_object_name)
+            if obj is not None:
+                obj.glow_visible = not obj.glow_visible
+                self._print_selected_object()
+
+        if KEY_H in inp.keys_pressed and self.selected_object_name:
+            obj = self.scene.objects.get(self.selected_object_name)
+            if obj is not None:
+                obj.highlighted = not obj.highlighted
+                self._print_selected_object()
+
         if KEY_L in inp.keys_pressed and self.scene.lights:
             self._light_mode_index = (self._light_mode_index + 1) % len(_LIGHT_MODES)
             mode = _LIGHT_MODES[self._light_mode_index]
@@ -866,6 +880,7 @@ class SandboxApp:
         print(
             f"[Select] {name} | visible={obj.visible} state={obj.state.value} "
             f"color={obj.painted_color.value} glow={obj.glow_visible} "
+            f"highlighted={obj.highlighted} "
             f"pos=({obj.transform.position.x:.1f}, {obj.transform.position.y:.1f}, {obj.transform.position.z:.1f}) "
             f"variants={variants}"
         )
@@ -892,11 +907,11 @@ class SandboxApp:
 
     @staticmethod
     def _print_controls() -> None:
-        print("Grisaille Sandbox (Phase 3.2 — Grisaille Shader + Cubemap Skybox + Edge & Darkness Fog)")
+        print("Grisaille Sandbox (Phase 3 — Grisaille + Skybox + Fog + Glow + Highlight Billboard)")
         print("  1 / 2 / 3 / 4      : Load level L1 / L2 / L3 / F")
         print("  0                  : Load Phase 1 calibration scene")
         print("  Tab / Shift+Tab    : Cycle selected interactive object (F to focus camera)")
-        print("  C / X              : Cycle selected object state (SKETCH/GREY/PAINTED) / painted color")
+        print("  C / X / G / H      : Cycle state / painted color / toggle *_glow / toggle highlight ring")
         print("  - / = (hold)       : Sweep global level_saturation (0.0 grisaille -> 1.0 closure)")
         print("  L / N              : Cycle dynamic lights / toggle Normal Mapping ON-OFF")
         print("  B / K              : Cycle Skybox+Edge Fog mode / Darkness-zone black fog (0 -> 1)")

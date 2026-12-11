@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHADERS_DIR = REPO_ROOT / "shaders"
+HIGHLIGHT_RING_PATH = REPO_ROOT / "UI" / "highlight_ring.png"
 
 # Must match `#define MAX_LIGHTS 24` in shaders/grisaille.frag.
 MAX_LIGHTS: int = 24
@@ -182,6 +184,8 @@ class RenderStats:
     triangles: int = 0
     visible_objects: int = 0
     transparent_draws: int = 0
+    glow_draws: int = 0
+    billboard_draws: int = 0
     debug_lines: int = 0
     active_lights: int = 0
 
@@ -191,6 +195,8 @@ class RenderStats:
             "triangles": self.triangles,
             "visible_objects": self.visible_objects,
             "transparent_draws": self.transparent_draws,
+            "glow_draws": self.glow_draws,
+            "billboard_draws": self.billboard_draws,
             "debug_lines": self.debug_lines,
             "active_lights": self.active_lights,
         }
@@ -273,6 +279,99 @@ def build_skybox_cube_vertices() -> np.ndarray:
         ],
         dtype=np.float32,
     )
+
+
+def build_billboard_quad_vertices() -> np.ndarray:
+    """Build 6 `(qx, qy, u, v)` float32 vertices for a centered unit billboard quad `[-0.5, +0.5]^2`."""
+    # Top-down UV layout matching Pillow RGBA bytes: top edge (qy=+0.5) has v=0.0.
+    return np.array(
+        [
+            [-0.5, -0.5, 0.0, 1.0],
+            [0.5, -0.5, 1.0, 1.0],
+            [0.5, 0.5, 1.0, 0.0],
+            [-0.5, -0.5, 0.0, 1.0],
+            [0.5, 0.5, 1.0, 0.0],
+            [-0.5, 0.5, 0.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+
+
+def load_rgba_image_cpu(path: Path) -> tuple[int, int, bytes]:
+    """Decode an image file into top-down tightly packed RGBA8 bytes."""
+    with Image.open(path) as img:
+        rgba = img.convert("RGBA")
+        return (rgba.width, rgba.height, rgba.tobytes())
+
+
+_GLOW_BASE_SRGB: tuple[float, float, float] = (1.0, 0.96, 0.78)
+
+_EXTRA_COLOR_LOOKUP: dict[str, Color] = {
+    "yellow": Color.YELLOW,
+    "red": Color.RED,
+    "blue": Color.BLUE,
+    "green": Color.GREEN,
+    "orange": Color.ORANGE,
+    "violet": Color.VIOLET,
+}
+
+
+def compute_glow_color_srgb(obj: WorldObject) -> tuple[float, float, float]:
+    """Compute warm cream-gold aura color for `*_glow`, subtly tinted by the source's colour."""
+    color = obj.painted_color
+    if color is Color.NONE:
+        raw = str(obj.extras.get("color", obj.extras.get("source", ""))).strip().lower()
+        color = _EXTRA_COLOR_LOOKUP.get(raw, Color.NONE)
+
+    if color is Color.NONE:
+        return _GLOW_BASE_SRGB
+
+    pr, pg, pb = PAINT_COLOR_SRGB[color]
+    br, bg, bb = _GLOW_BASE_SRGB
+    return (
+        br * 0.72 + pr * 0.28,
+        bg * 0.72 + pg * 0.28,
+        bb * 0.72 + pb * 0.28,
+    )
+
+
+def compute_highlight_billboard_placement(
+    obj: WorldObject,
+    model: glm.mat4,
+    local_aabb: AABB | None,
+    camera_pos: glm.vec3,
+) -> tuple[glm.vec3, float]:
+    """Compute world-space center and diameter (m) for `UI/highlight_ring.png` over `obj`.
+
+    Pulls the ring slightly toward `camera_pos` so the target object's own geometry does not
+    slice the billboard in half, while foreground walls/obstacles still occlude it via depth test.
+    """
+    if local_aabb is not None:
+        local_center = (local_aabb.min_pt + local_aabb.max_pt) * 0.5
+        center = glm.vec3(model * glm.vec4(local_center, 1.0))
+        local_ext = local_aabb.max_pt - local_aabb.min_pt
+        scaled_ext = glm.vec3(
+            abs(local_ext.x * obj.transform.scale.x),
+            abs(local_ext.y * obj.transform.scale.y),
+            abs(local_ext.z * obj.transform.scale.z),
+        )
+        obj_radius = float(glm.length(scaled_ext)) * 0.5
+    elif obj.aabb is not None:
+        center = (obj.aabb.min_pt + obj.aabb.max_pt) * 0.5
+        obj_radius = float(glm.length(obj.aabb.max_pt - obj.aabb.min_pt)) * 0.5
+    else:
+        center = glm.vec3(model[3].x, model[3].y, model[3].z)
+        obj_radius = 0.45
+
+    size = max(0.55, min(2.40, obj_radius * 1.45))
+
+    to_cam = camera_pos - center
+    cam_dist = float(glm.length(to_cam))
+    if cam_dist > 1e-4:
+        pull = min(obj_radius * 0.55 + 0.12, cam_dist * 0.45)
+        center = center + (to_cam / cam_dist) * pull
+
+    return (center, size)
 
 
 def color_to_linear_rgb(color: Color) -> tuple[float, float, float]:
@@ -634,6 +733,14 @@ class Renderer3D:
         skybox_frag = (shaders_dir / "skybox.frag").read_text(encoding="utf-8")
         self._skybox_prog = ctx.program(vertex_shader=skybox_vert, fragment_shader=skybox_frag)
 
+        glow_vert = (shaders_dir / "glow.vert").read_text(encoding="utf-8")
+        glow_frag = (shaders_dir / "glow.frag").read_text(encoding="utf-8")
+        self._glow_prog = ctx.program(vertex_shader=glow_vert, fragment_shader=glow_frag)
+
+        billboard_vert = (shaders_dir / "billboard.vert").read_text(encoding="utf-8")
+        billboard_frag = (shaders_dir / "billboard.frag").read_text(encoding="utf-8")
+        self._billboard_prog = ctx.program(vertex_shader=billboard_vert, fragment_shader=billboard_frag)
+
         line_vert = (shaders_dir / "debug_line.vert").read_text(encoding="utf-8")
         line_frag = (shaders_dir / "debug_line.frag").read_text(encoding="utf-8")
         self._line_prog = ctx.program(vertex_shader=line_vert, fragment_shader=line_frag)
@@ -648,6 +755,15 @@ class Renderer3D:
         self._skybox_vao = ctx.vertex_array(self._skybox_prog, [(self._skybox_vbo, "3f", "in_position")])
         self._skybox_level_id: str | None = None
         self._skybox_tex: moderngl.TextureCube | None = None
+
+        # Highlight ring billboard quad VBO/VAO + UI/highlight_ring.png texture.
+        bb_verts = build_billboard_quad_vertices()
+        self._billboard_vbo = ctx.buffer(bb_verts.tobytes())
+        self._billboard_vao = ctx.vertex_array(
+            self._billboard_prog,
+            [(self._billboard_vbo, "2f 2f", "in_quad_pos", "in_uv")],
+        )
+        self._highlight_tex = self._load_highlight_texture()
 
         # Cached static debug wireframe GPU buffers (rebuilt only when level/flags/states change).
         self._debug_vbo: moderngl.Buffer | None = None
@@ -883,6 +999,34 @@ class Renderer3D:
             ctx.depth_mask = True
             ctx.disable(moderngl.BLEND)
 
+        # --- Pass 2b: Inverted-hull *_glow outlines around active colour sources ---
+        glow_calls, glow_tris = self._render_glow_pass(
+            scene,
+            resources,
+            view,
+            proj,
+            elapsed_time,
+            fog_preset,
+            fog_enabled=fog_enabled,
+            dark_fog=dark_fog,
+        )
+        stats.glow_draws = glow_calls
+        stats.draw_calls += glow_calls
+        stats.triangles += glow_tris
+
+        # --- Pass 2c: Camera-facing UI/highlight_ring.png billboards for targeted objects ---
+        bb_calls = self._render_highlight_billboards(
+            scene,
+            resources,
+            view,
+            proj,
+            elapsed_time,
+            dark_fog,
+        )
+        stats.billboard_draws = bb_calls
+        stats.draw_calls += bb_calls
+        stats.triangles += bb_calls * 2
+
         # --- Pass 3: Debug wireframe overlay (F1) ---
         if debug_overlay is not None and debug_overlay.enabled:
             stats.debug_lines = self._render_debug_overlay(
@@ -902,6 +1046,9 @@ class Renderer3D:
     def release(self) -> None:
         self._release_debug_buffers()
         self._release_skybox_texture()
+        self._highlight_tex.release()
+        self._billboard_vao.release()
+        self._billboard_vbo.release()
         self._skybox_vao.release()
         self._skybox_vbo.release()
         self._sel_vao.release()
@@ -909,10 +1056,168 @@ class Renderer3D:
         self._flat_normal_tex.release()
         self._white_tex.release()
         self._line_prog.release()
+        self._billboard_prog.release()
+        self._glow_prog.release()
         self._skybox_prog.release()
         self._grisaille_prog.release()
 
     # --- Internal helpers ---
+
+    def _load_highlight_texture(self) -> moderngl.Texture:
+        import moderngl
+
+        if HIGHLIGHT_RING_PATH.is_file():
+            w, h, rgba = load_rgba_image_cpu(HIGHLIGHT_RING_PATH)
+            tex = self._ctx.texture((w, h), 4, rgba)
+            tex.build_mipmaps()
+            tex.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
+        else:
+            tex = self._ctx.texture((1, 1), 4, bytes((255, 240, 180, 255)))
+            tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        tex.repeat_x = False
+        tex.repeat_y = False
+        return tex
+
+    def _render_glow_pass(
+        self,
+        scene: LevelScene,
+        resources: GPUResources,
+        view: glm.mat4,
+        proj: glm.mat4,
+        elapsed_time: float,
+        fog_preset: LevelFogPreset,
+        *,
+        fog_enabled: bool,
+        dark_fog: float,
+    ) -> tuple[int, int]:
+        import moderngl
+
+        glow_targets = [obj for obj in scene.objects.values() if obj.visible and obj.glow_visible]
+        if not glow_targets:
+            return (0, 0)
+
+        ctx = self._ctx
+        prog = self._glow_prog
+        ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE | moderngl.BLEND)
+        ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
+        ctx.depth_mask = False
+        ctx.front_face = "ccw"
+
+        prog["u_view"].write(view.to_bytes())
+        prog["u_proj"].write(proj.to_bytes())
+        prog["u_camera_pos"].write(scene.camera.position.to_bytes())
+        prog["u_time"].value = float(elapsed_time)
+        prog["u_fog_start"].value = fog_preset.start
+        prog["u_fog_end"].value = fog_preset.end
+        prog["u_fog_max_opacity"].value = fog_preset.max_opacity if fog_enabled else 0.0
+        prog["u_darkness_fog_density"].value = dark_fog
+
+        draw_calls = 0
+        triangles = 0
+        current_cull = ""
+
+        for obj in glow_targets:
+            owner_model = self._resolve_object_model_matrix(obj, scene, resources)
+            glow_ref = resources.glow_meshes.get(obj.name)
+
+            if glow_ref is not None:
+                # Authored *_glow shells in Blender already have flipped inward winding & expansion,
+                # so back-face culling hides the front shell and reveals only the outer rim.
+                gpu_mesh: GPUMesh | None = resources.meshes[glow_ref.mesh_index]
+                glow_model = owner_model * glow_ref.local_transform.matrix()
+                want_cull = "back"
+                extrude = 0.0
+            else:
+                # Fallback for thin colour sources without an authored *_glow shell:
+                # extrude outward along vertex normals and apply front-face culling.
+                gpu_mesh = self._resolve_object_mesh(obj, resources)
+                glow_model = owner_model
+                want_cull = "front"
+                extrude = 0.025
+
+            if gpu_mesh is None or not gpu_mesh.primitives:
+                continue
+
+            if want_cull != current_cull:
+                ctx.cull_face = want_cull
+                current_cull = want_cull
+
+            pos = obj.transform.position
+            phase = float((pos.x * 0.73 + pos.z * 1.19) % (2.0 * math.pi))
+            prog["u_model"].write(glow_model.to_bytes())
+            prog["u_extrude"].value = extrude
+            prog["u_glow_color"].value = compute_glow_color_srgb(obj)
+            prog["u_pulse_phase"].value = phase
+
+            for prim in gpu_mesh.primitives:
+                vao = prim.get_vao(ctx, prog)
+                vao.render(moderngl.TRIANGLES)
+                draw_calls += 1
+                triangles += prim.index_count // 3
+
+        ctx.cull_face = "back"
+        ctx.depth_mask = True
+        ctx.disable(moderngl.BLEND)
+        return (draw_calls, triangles)
+
+    def _render_highlight_billboards(
+        self,
+        scene: LevelScene,
+        resources: GPUResources,
+        view: glm.mat4,
+        proj: glm.mat4,
+        elapsed_time: float,
+        dark_fog: float,
+    ) -> int:
+        import moderngl
+
+        cam_pos = scene.camera.position
+        entries: list[tuple[float, glm.vec3, float]] = []
+        for obj in scene.objects.values():
+            if not (obj.visible and obj.highlighted):
+                continue
+            model = self._resolve_object_model_matrix(obj, scene, resources)
+            gpu_mesh = self._resolve_object_mesh(obj, resources)
+            local_aabb = gpu_mesh.local_aabb if gpu_mesh is not None else None
+            center, base_size = compute_highlight_billboard_placement(obj, model, local_aabb, cam_pos)
+            dist_sq = float(glm.length2(center - cam_pos))
+            entries.append((dist_sq, center, base_size))
+
+        if not entries:
+            return 0
+
+        entries.sort(key=lambda item: item[0], reverse=True)
+
+        ctx = self._ctx
+        prog = self._billboard_prog
+        ctx.enable(moderngl.DEPTH_TEST | moderngl.BLEND)
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
+        ctx.depth_mask = False
+
+        self._highlight_tex.use(location=0)
+        prog["u_billboard_tex"].value = 0
+        prog["u_view"].write(view.to_bytes())
+        prog["u_proj"].write(proj.to_bytes())
+        prog["u_camera_pos"].write(cam_pos.to_bytes())
+        prog["u_darkness_fog_density"].value = dark_fog
+
+        pulse_wave = math.sin(elapsed_time * 3.2)
+        size_scale = 1.0 + 0.07 * pulse_wave
+        alpha_pulse = 0.85 + 0.15 * pulse_wave
+        rotation = float(elapsed_time * 0.45)
+
+        prog["u_tint"].value = (1.0, 0.98, 0.90, alpha_pulse)
+        prog["u_rotation"].value = rotation
+
+        for _dist_sq, center, base_size in entries:
+            prog["u_billboard_center"].write(center.to_bytes())
+            prog["u_size"].value = float(base_size * size_scale)
+            self._billboard_vao.render(moderngl.TRIANGLES)
+
+        ctx.depth_mask = True
+        ctx.disable(moderngl.BLEND)
+        return len(entries)
 
     def _release_skybox_texture(self) -> None:
         if self._skybox_tex is not None:
