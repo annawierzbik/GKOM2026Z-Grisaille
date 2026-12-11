@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from PIL import Image
 from pyglm import glm
 
 from src.core.scene import LevelScene, LightObject, TriggerZone, WorldObject
@@ -23,7 +24,17 @@ SHADERS_DIR = REPO_ROOT / "shaders"
 # Must match `#define MAX_LIGHTS 24` in shaders/grisaille.frag.
 MAX_LIGHTS: int = 24
 
-# Subtle per-level clear colors (until Step 3.2 adds the cubemap skybox).
+# OpenGL GL_TEXTURE_CUBE_MAP face upload order (+X, -X, +Y, -Y, +Z, -Z).
+SKYBOX_FACE_ORDER: tuple[str, ...] = ("px", "nx", "py", "ny", "pz", "nz")
+
+LEVEL_SKY_DIRS: dict[str, Path] = {
+    "L1": REPO_ROOT / "levels" / "L1" / "sky",
+    "L2": REPO_ROOT / "levels" / "L2" / "sky",
+    "L3": REPO_ROOT / "levels" / "L3" / "sky",
+    "F": REPO_ROOT / "levels" / "F" / "sky",
+}
+
+# Fallback clear colors when skybox is disabled or unavailable (e.g. calibration scene).
 _LEVEL_CLEAR_COLORS: dict[str, tuple[float, float, float, float]] = {
     "L1": (0.12, 0.15, 0.20, 1.0),
     "L2": (0.11, 0.08, 0.09, 1.0),
@@ -118,6 +129,26 @@ _DEFAULT_LIGHTING_PRESET = _LEVEL_LIGHTING_PRESETS["L1"]
 
 
 @dataclass(frozen=True)
+class LevelFogPreset:
+    """Atmospheric map-edge fog parameters calibrated to each level's skybox horizon."""
+
+    color_srgb: tuple[float, float, float]
+    start: float
+    end: float
+    max_opacity: float
+
+
+_LEVEL_FOG_PRESETS: dict[str, LevelFogPreset] = {
+    "L1": LevelFogPreset(color_srgb=(0.68, 0.70, 0.63), start=24.0, end=88.0, max_opacity=0.88),
+    "L2": LevelFogPreset(color_srgb=(0.19, 0.22, 0.25), start=28.0, end=115.0, max_opacity=0.90),
+    "L3": LevelFogPreset(color_srgb=(0.22, 0.27, 0.26), start=24.0, end=100.0, max_opacity=0.88),
+    "F": LevelFogPreset(color_srgb=(0.15, 0.19, 0.29), start=26.0, end=105.0, max_opacity=0.88),
+}
+
+_DEFAULT_FOG_PRESET = LevelFogPreset(color_srgb=(0.18, 0.20, 0.24), start=30.0, end=110.0, max_opacity=0.80)
+
+
+@dataclass(frozen=True)
 class _DrawShadingState:
     uv_offset: tuple[float, float]
     object_state: int
@@ -173,6 +204,75 @@ class RenderStats:
 def get_level_lighting_preset(level_id: str) -> LevelLightingPreset:
     """Return base ambient & directional fill preset for a level ID."""
     return _LEVEL_LIGHTING_PRESETS.get(level_id.upper(), _DEFAULT_LIGHTING_PRESET)
+
+
+def get_level_fog_preset(level_id: str) -> LevelFogPreset:
+    """Return map-edge atmospheric fog preset matching the level's skybox horizon."""
+    return _LEVEL_FOG_PRESETS.get(level_id.upper(), _DEFAULT_FOG_PRESET)
+
+
+def skybox_face_paths(level_id: str) -> list[Path] | None:
+    """Return the 6 skybox PNG paths in OpenGL cubemap order (`+X,-X,+Y,-Y,+Z,-Z`) if present."""
+    sky_dir = LEVEL_SKY_DIRS.get(level_id.upper())
+    if sky_dir is None or not sky_dir.is_dir():
+        return None
+    paths = [sky_dir / f"sky_{face}.png" for face in SKYBOX_FACE_ORDER]
+    if not all(p.is_file() for p in paths):
+        return None
+    return paths
+
+
+def load_skybox_cubemap_cpu(level_id: str) -> tuple[int, bytes] | None:
+    """Load all 6 skybox faces as concatenated top-down RGB bytes for `ctx.texture_cube()`.
+
+    Faces in `levels/*/sky/sky_*.png` already match OpenGL's native top-down cubemap layout
+    (verified with 0.0 edge diff across all 12 seams), so no flipping or rotation is applied.
+    """
+    paths = skybox_face_paths(level_id)
+    if paths is None:
+        return None
+
+    chunks: list[bytes] = []
+    face_size: int | None = None
+    for path in paths:
+        with Image.open(path) as img:
+            rgb = img.convert("RGB")
+            if face_size is None:
+                face_size = min(rgb.width, rgb.height)
+            if rgb.size != (face_size, face_size):
+                rgb = rgb.resize((face_size, face_size), Image.Resampling.BILINEAR)
+            chunks.append(rgb.tobytes())
+
+    if face_size is None or face_size <= 0:
+        return None
+    return (face_size, b"".join(chunks))
+
+
+def build_skybox_cube_vertices() -> np.ndarray:
+    """Build 36 `(x, y, z)` float32 triangle vertices for a unit skybox cube `[-1, +1]^3`."""
+    return np.array(
+        [
+            # -Z
+            [-1.0, 1.0, -1.0], [-1.0, -1.0, -1.0], [1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0],
+            # -X
+            [-1.0, -1.0, 1.0], [-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0], [-1.0, -1.0, 1.0],
+            # +X
+            [1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0], [1.0, 1.0, -1.0], [1.0, -1.0, -1.0],
+            # +Z
+            [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0],
+            # +Y
+            [-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [-1.0, 1.0, -1.0],
+            # -Y
+            [-1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [1.0, -1.0, -1.0],
+            [1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [1.0, -1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
 
 
 def color_to_linear_rgb(color: Color) -> tuple[float, float, float]:
@@ -530,6 +630,10 @@ class Renderer3D:
         grisaille_frag = (shaders_dir / "grisaille.frag").read_text(encoding="utf-8")
         self._grisaille_prog = ctx.program(vertex_shader=grisaille_vert, fragment_shader=grisaille_frag)
 
+        skybox_vert = (shaders_dir / "skybox.vert").read_text(encoding="utf-8")
+        skybox_frag = (shaders_dir / "skybox.frag").read_text(encoding="utf-8")
+        self._skybox_prog = ctx.program(vertex_shader=skybox_vert, fragment_shader=skybox_frag)
+
         line_vert = (shaders_dir / "debug_line.vert").read_text(encoding="utf-8")
         line_frag = (shaders_dir / "debug_line.frag").read_text(encoding="utf-8")
         self._line_prog = ctx.program(vertex_shader=line_vert, fragment_shader=line_frag)
@@ -537,6 +641,13 @@ class Renderer3D:
         # Fallback 1x1 textures so every sampler unit always holds a valid texture binding.
         self._white_tex = ctx.texture((1, 1), 4, bytes((255, 255, 255, 255)))
         self._flat_normal_tex = ctx.texture((1, 1), 4, bytes((128, 128, 255, 255)))
+
+        # Skybox unit cube VBO/VAO + per-level cubemap texture cache.
+        sky_verts = build_skybox_cube_vertices()
+        self._skybox_vbo = ctx.buffer(sky_verts.tobytes())
+        self._skybox_vao = ctx.vertex_array(self._skybox_prog, [(self._skybox_vbo, "3f", "in_position")])
+        self._skybox_level_id: str | None = None
+        self._skybox_tex: moderngl.TextureCube | None = None
 
         # Cached static debug wireframe GPU buffers (rebuilt only when level/flags/states change).
         self._debug_vbo: moderngl.Buffer | None = None
@@ -559,6 +670,8 @@ class Renderer3D:
         *,
         elapsed_time: float = 0.0,
         normal_mapping: bool = True,
+        skybox_enabled: bool = True,
+        fog_enabled: bool = True,
         debug_overlay: DebugOverlayFlags | None = None,
         selected_object_name: str | None = None,
     ) -> RenderStats:
@@ -583,8 +696,12 @@ class Renderer3D:
         proj = glm.perspective(glm.radians(cam.fov_deg), max(aspect_ratio, 1e-4), cam.near, cam.far)
 
         preset = get_level_lighting_preset(scene.level_id)
+        fog_preset = get_level_fog_preset(scene.level_id)
         num_lights, light_pos_radius, light_color_intensity = pack_scene_lights(scene.lights, cam.position)
         stats.active_lights = num_lights
+
+        level_sat = max(0.0, min(1.0, float(scene.level_saturation)))
+        dark_fog = max(0.0, min(1.0, float(scene.darkness_fog_density)))
 
         prog = self._grisaille_prog
         prog["u_view"].write(view.to_bytes())
@@ -594,7 +711,7 @@ class Renderer3D:
         prog["u_emissive_tex"].value = 1
         prog["u_normal_tex"].value = 2
         prog["u_normal_mapping_enabled"].value = 1 if normal_mapping else 0
-        prog["u_level_saturation"].value = max(0.0, min(1.0, float(scene.level_saturation)))
+        prog["u_level_saturation"].value = level_sat
 
         prog["u_ambient_sky"].value = preset.ambient_sky
         prog["u_ambient_ground"].value = preset.ambient_ground
@@ -603,6 +720,12 @@ class Renderer3D:
         prog["u_num_lights"].value = num_lights
         prog["u_light_pos_radius"].write(light_pos_radius.tobytes())
         prog["u_light_color_intensity"].write(light_color_intensity.tobytes())
+
+        prog["u_fog_color"].value = fog_preset.color_srgb
+        prog["u_fog_start"].value = fog_preset.start
+        prog["u_fog_end"].value = fog_preset.end
+        prog["u_fog_max_opacity"].value = fog_preset.max_opacity if fog_enabled else 0.0
+        prog["u_darkness_fog_density"].value = dark_fog
 
         cull_enabled = False
         ctx.disable(moderngl.CULL_FACE)
@@ -742,6 +865,12 @@ class Renderer3D:
             stats.visible_objects += 1
             submit_character_mesh(gpu_mesh, model, char.transform.position)
 
+        # --- Pass 1c: Cubemap skybox (GL_LEQUAL at depth=1.0, after opaque & before BLEND) ---
+        if skybox_enabled and self._render_skybox(scene.level_id, view, proj, level_sat, dark_fog):
+            stats.draw_calls += 1
+            stats.triangles += 12
+            cull_enabled = False
+
         # --- Pass 2: Transparent (BLEND) primitives sorted back-to-front ---
         if transparent_queue:
             transparent_queue.sort(key=lambda item: item[0], reverse=True)
@@ -772,14 +901,75 @@ class Renderer3D:
 
     def release(self) -> None:
         self._release_debug_buffers()
+        self._release_skybox_texture()
+        self._skybox_vao.release()
+        self._skybox_vbo.release()
         self._sel_vao.release()
         self._sel_vbo.release()
         self._flat_normal_tex.release()
         self._white_tex.release()
         self._line_prog.release()
+        self._skybox_prog.release()
         self._grisaille_prog.release()
 
     # --- Internal helpers ---
+
+    def _release_skybox_texture(self) -> None:
+        if self._skybox_tex is not None:
+            self._skybox_tex.release()
+            self._skybox_tex = None
+        self._skybox_level_id = None
+
+    def _ensure_skybox_texture(self, level_id: str) -> moderngl.TextureCube | None:
+        normalized = level_id.upper()
+        if normalized == self._skybox_level_id:
+            return self._skybox_tex
+
+        import moderngl
+
+        self._release_skybox_texture()
+        self._skybox_level_id = normalized
+        loaded = load_skybox_cubemap_cpu(normalized)
+        if loaded is None:
+            return None
+
+        face_size, raw_rgb = loaded
+        cube = self._ctx.texture_cube((face_size, face_size), 3, raw_rgb)
+        cube.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self._skybox_tex = cube
+        return cube
+
+    def _render_skybox(
+        self,
+        level_id: str,
+        view: glm.mat4,
+        proj: glm.mat4,
+        level_sat: float,
+        dark_fog: float,
+    ) -> bool:
+        import moderngl
+
+        cube = self._ensure_skybox_texture(level_id)
+        if cube is None:
+            return False
+
+        ctx = self._ctx
+        ctx.depth_func = "<="
+        ctx.depth_mask = False
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.disable(moderngl.BLEND)
+
+        cube.use(location=0)
+        self._skybox_prog["u_skybox"].value = 0
+        self._skybox_prog["u_view"].write(view.to_bytes())
+        self._skybox_prog["u_proj"].write(proj.to_bytes())
+        self._skybox_prog["u_level_saturation"].value = level_sat
+        self._skybox_prog["u_darkness_fog_density"].value = dark_fog
+        self._skybox_vao.render(moderngl.TRIANGLES)
+
+        ctx.depth_func = "<"
+        ctx.depth_mask = True
+        return True
 
     @staticmethod
     def _resolve_object_mesh(obj: WorldObject, resources: GPUResources) -> GPUMesh | None:

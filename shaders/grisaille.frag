@@ -10,7 +10,7 @@
 //        - state 1 (GREY)    : desaturated grisaille (or world level_saturation blend 0 -> 1)
 //        - state 2 (PAINTED) : full vivid color or paint-tint multiplication on paint/greyscale mats
 //   4. Multi-light Blinn-Phong (base hemisphere + directional fill + up to MAX_LIGHTS dynamic lights).
-//   5. Soft highlight rolloff and linear -> sRGB output encoding.
+//   5. Soft highlight rolloff, map-edge atmospheric fog, darkness-zone black fog, and linear -> sRGB.
 
 #define MAX_LIGHTS 24
 
@@ -52,6 +52,13 @@ uniform vec3 u_dir_light_color;
 uniform int u_num_lights;
 uniform vec4 u_light_pos_radius[MAX_LIGHTS];       // xyz = world position, w = attenuation radius
 uniform vec4 u_light_color_intensity[MAX_LIGHTS];  // rgb = linear color, w = intensity
+
+// Atmospheric map-edge fog & darkness-zone black fog
+uniform vec3 u_fog_color;            // Horizon sRGB color matching the level's skybox
+uniform float u_fog_start;           // Distance (m) where edge haze starts
+uniform float u_fog_end;             // Distance (m) where edge haze reaches u_fog_max_opacity
+uniform float u_fog_max_opacity;     // Max edge fog blend (0.0 disables edge fog)
+uniform float u_darkness_fog_density;// 0.0..1.0 black fog boosted near active COL_darkness_* zones
 
 out vec4 out_color;
 
@@ -203,6 +210,48 @@ vec3 shade_pencil_sketch(vec3 base_albedo, vec3 diffuse_accum, vec3 geom_n, vec3
 }
 
 // ---------------------------------------------------------------------------
+// Distance edge fog & black darkness-zone fog
+// ---------------------------------------------------------------------------
+
+vec3 apply_edge_fog(vec3 scene_lin, vec3 emissive, float closure_t) {
+    // Atmospheric distance / map-edge fog blending seamlessly into the skybox horizon.
+    if (u_fog_max_opacity <= 0.001 || u_fog_end <= u_fog_start) {
+        return scene_lin;
+    }
+
+    float cam_dist = length(u_camera_pos - v_world_pos);
+    float dist_t = clamp((cam_dist - u_fog_start) / (u_fog_end - u_fog_start), 0.0, 1.0);
+    float fog_f = dist_t * dist_t * (3.0 - 2.0 * dist_t) * u_fog_max_opacity;
+
+    // Keep high sky landmarks (L1_sun, L3_moon, F_moon/stars/vortices) legible above the haze.
+    float height_clear = smoothstep(10.0, 30.0, v_world_pos.y) * 0.65;
+    fog_f *= (1.0 - height_clear);
+
+    // Bright emissives (lanterns, cracks, moon) shine gently through atmospheric mist.
+    float emis_punch = clamp(luminance(emissive) * 0.35, 0.0, 0.55);
+    fog_f *= (1.0 - emis_punch);
+
+    // Match skybox.frag's saturation curve so fogged edges melt into the horizon without a seam.
+    vec3 fog_lin = adjust_saturation(srgb_to_linear(u_fog_color), mix(0.20, 1.05, closure_t));
+    return mix(scene_lin, fog_lin, clamp(fog_f, 0.0, 1.0));
+}
+
+vec3 apply_darkness_fog(vec3 srgb) {
+    // Perceptual black darkness-zone fog driven by LevelScene.darkness_fog_density (0..1).
+    float dark_t = clamp(u_darkness_fog_density, 0.0, 1.0);
+    if (dark_t <= 0.001) {
+        return srgb;
+    }
+
+    float cam_dist = length(u_camera_pos - v_world_pos);
+    float dark_k = mix(0.04, 0.30, dark_t * dark_t);
+    float exp_dark = (1.0 - exp(-cam_dist * dark_k)) * dark_t;
+    float close_veil = dark_t * 0.30 * smoothstep(1.0, 7.0, cam_dist);
+    float dark_factor = clamp(max(exp_dark, close_veil), 0.0, 0.985);
+    return mix(srgb, vec3(0.0), dark_factor);
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -285,8 +334,11 @@ void main() {
         lit = albedo * diffuse_accum + spec_accum + emissive;
     }
 
-    // 5. Soft highlight rolloff and linear -> sRGB encoding
+    // 5. Soft highlight rolloff, map-edge fog (linear), sRGB encode, and perceptual darkness fog
     vec3 mapped = lit / (lit + vec3(1.0));
-    vec3 srgb = linear_to_srgb(clamp(mapped * 1.35, 0.0, 1.0));
+    vec3 scene_lin = clamp(mapped * 1.35, 0.0, 1.0);
+    scene_lin = apply_edge_fog(scene_lin, emissive, closure_t);
+    vec3 srgb = linear_to_srgb(clamp(scene_lin, 0.0, 1.0));
+    srgb = apply_darkness_fog(srgb);
     out_color = vec4(srgb, alpha);
 }
