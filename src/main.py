@@ -1,48 +1,119 @@
-"""Grisaille entry point — Stage 0 minimal GLFW + ModernGL 3.3 Core window."""
+"""Grisaille entry point: connects the window and renderer with gameplay.
+
+Until the HUD and Lucienne's model exist, the palette state is shown in the window title and the
+player as a wireframe box.
+
+Usage: python -m src.main [L1|L2|L3|F]
+"""
 
 from __future__ import annotations
 
-import glfw
-import moderngl
+import argparse
 
-WINDOW_WIDTH = 1280
-WINDOW_HEIGHT = 720
-WINDOW_TITLE = "Grisaille"
+from pyglm import glm
+
+from src.core import AABB, Color, WorldObject
+from src.gameplay.palette import Pigment
+from src.gameplay.session import Session
+from src.level_loading import load_level
+from src.render.glb_loader import LEVEL_GLB_PATHS
+from src.render.renderer3d import DebugOverlayFlags, Renderer3D
+from src.render.window import Window
+from src.ui import controls
+from src.ui.controls import Action
+
+_PLAYER_BOX = "DEBUG_player"
+
+
+class App:
+    def __init__(self, level_id: str = "L1", *, visible: bool = True) -> None:
+        self.window = Window(title="Grisaille", visible=visible)
+        self.renderer = Renderer3D(self.window.ctx)
+        scene, self.resources = load_level(self.window.ctx, level_id)
+        self.session = Session(scene)
+        self._box = WorldObject(_PLAYER_BOX)
+        scene.objects[_PLAYER_BOX] = self._box
+        self._elapsed = 0.0
+        self._show_debug = False
+        self._message = ""
+        self.window.tick()  # don't count loading time as the first frame
+
+    def step_frame(self) -> None:
+        dt = self.window.tick()
+        self._elapsed += dt
+        inp = self.window.poll_input()
+
+        if controls.pressed(inp, Action.PAUSE):
+            self.window.request_close()
+        if controls.pressed(inp, Action.FULLSCREEN):
+            self.window.toggle_fullscreen()
+        if controls.pressed(inp, Action.DEBUG):
+            self._show_debug = not self._show_debug
+        self.window.set_cursor_locked(not controls.held(inp, Action.FREE_CURSOR))
+
+        self.session.update(dt, controls.player_command(inp))
+        self._update_title()
+        self.draw()
+        self.window.swap_buffers()
+
+    def draw(self) -> None:
+        if self.window.is_minimized:
+            return
+        body = self.session.body
+        half = glm.vec3(body.radius, 0.0, body.radius)
+        top = half + glm.vec3(0.0, body.height, 0.0)
+        self._box.aabb = AABB(body.position - half, body.position + top)
+        debug = self._show_debug
+        self.window.sync_viewport()
+        self.renderer.render(
+            self.session.scene,
+            self.resources,
+            self.window.aspect_ratio,
+            elapsed_time=self._elapsed,
+            debug_overlay=DebugOverlayFlags(
+                enabled=True,
+                show_colliders=debug,
+                show_triggers=debug,
+                show_markers=debug,
+                show_lights=debug,
+            ),
+            selected_object_name=_PLAYER_BOX,
+        )
+
+    def _update_title(self) -> None:
+        def show(pigment: Pigment | None) -> str:
+            return pigment.color.value if pigment else "-"
+
+        palette = self.session.palette
+        if self.session.results:
+            self._message = self.session.results[-1].name
+        selected = palette.selected
+        if isinstance(selected, Color):
+            selected = selected.value
+        elif selected is not None:
+            selected += 1
+        self.window.set_title(
+            f"Grisaille | target: {self.session.target or '-'}"
+            f" | pipette: {show(palette.pipette)}"
+            f" | slots: {' '.join(show(p) for p in palette.slots)}"
+            f" | selected: {selected or '-'} | {self._message}"
+        )
+
+    def close(self) -> None:
+        self.resources.release()
+        self.renderer.release()
+        self.window.close()
 
 
 def main() -> None:
-    if not glfw.init():
-        raise RuntimeError("Failed to initialize GLFW")
-
+    parser = argparse.ArgumentParser(description="Grisaille")
+    parser.add_argument("level", nargs="?", default="L1", choices=sorted(LEVEL_GLB_PATHS))
+    app = App(parser.parse_args().level)
     try:
-        glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
-        glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
-        glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
-        glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, True)
-
-        window = glfw.create_window(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, None, None)
-        if window is None:
-            raise RuntimeError("Failed to create GLFW window (OpenGL 3.3 Core required)")
-
-        glfw.make_context_current(window)
-        glfw.swap_interval(1)
-
-        ctx = moderngl.create_context()
-
-        while not glfw.window_should_close(window):
-            if glfw.get_key(window, glfw.KEY_ESCAPE) == glfw.PRESS:
-                glfw.set_window_should_close(window, True)
-
-            fb_w, fb_h = glfw.get_framebuffer_size(window)
-            ctx.viewport = (0, 0, fb_w, fb_h)
-            ctx.clear(0.11, 0.12, 0.14, 1.0)
-
-            glfw.swap_buffers(window)
-            glfw.poll_events()
-
-        ctx.release()
+        while not app.window.should_close:
+            app.step_frame()
     finally:
-        glfw.terminate()
+        app.close()
 
 
 if __name__ == "__main__":

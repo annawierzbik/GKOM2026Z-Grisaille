@@ -36,11 +36,13 @@ GKOM2026Z-Grisaille/
 ├── shaders/                   # [Track A] GLSL .vert / .frag shaders
 ├── src/
 │   ├── main.py                # thin entry point connecting Track A and Track B
+│   ├── level_loading.py       # shared glue: loader output + walkable ground for gameplay
 │   ├── core/                  # [Shared Contract] pure dataclasses & protocols (no OpenGL)
 │   │   ├── types.py           # Color, ObjectState, Transform, AABB, CollisionMesh
 │   │   ├── scene.py           # WorldObject, LightObject, TriggerZone, CharacterState, CameraState, LevelScene
 │   │   ├── input_state.py     # InputState, WindowControl
-│   │   └── ui_interface.py    # UI2DRenderer protocol
+│   │   ├── ui_interface.py    # UI2DRenderer protocol
+│   │   └── extras.py          # readers for glTF extras (accepts, color)
 │   ├── render/                # [Track A] OpenGL, ModernGL, glTF loading, animation, UI rendering
 │   │   ├── window.py          # GLFW window & InputState capture
 │   │   ├── glb_loader.py      # .glb loader -> LevelScene + GPU meshes/textures
@@ -50,6 +52,8 @@ GKOM2026Z-Grisaille/
 │   │   └── ui_renderer.py     # UI2DRenderer implementation (2D quads + Pillow text)
 │   ├── gameplay/              # [Track B] game rules, physics, AI, levels (no OpenGL)
 │   │   ├── palette.py         # 3-slot palette, permanent colours, pipette, mixing
+│   │   ├── painting.py        # taking/painting colour on world objects, returning it to its source
+│   │   ├── session.py         # one level in play: player, camera, target, colours
 │   │   ├── physics.py         # player movement, NumPy COL_* collisions, climbing
 │   │   ├── camera.py          # 3rd-person camera with obstacle collision
 │   │   ├── targeting.py       # nearest interactive object selection
@@ -195,9 +199,15 @@ class CharacterState:
     name: str                               # "lucienne", "lady", "ophelia", "L2_horse"
     transform: Transform = field(default_factory=Transform)
     visible: bool = True
+    # Gameplay picks the clip and advances the clock; the renderer only samples it.
     animation: str = "idle"
     animation_time: float = 0.0
     animation_loop: bool = True
+    # Paint state, for characters that are also paintable objects (L2_horse)
+    state: ObjectState = ObjectState.GREY
+    painted_color: Color = Color.NONE
+    highlighted: bool = False
+    extras: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -215,6 +225,7 @@ class LevelScene:
     objects: dict[str, WorldObject] = field(default_factory=dict)
     lights: dict[str, LightObject] = field(default_factory=dict)
     colliders: dict[str, CollisionMesh] = field(default_factory=dict)
+    ground: dict[str, CollisionMesh] = field(default_factory=dict)  # static walkable terrain (COL_* has no floors)
     triggers: dict[str, TriggerZone] = field(default_factory=dict)
     markers: dict[str, Transform] = field(default_factory=dict)  # SPAWN, CHECKPOINT_*, LADY_PATROL_*, LADY_LURE
     characters: dict[str, CharacterState] = field(default_factory=dict)
