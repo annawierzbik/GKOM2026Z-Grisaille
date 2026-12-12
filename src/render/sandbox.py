@@ -877,10 +877,12 @@ class SandboxApp:
             return
         obj = self.scene.objects[name]
         variants = self.resources.variants_by_target.get(name, []) if self.resources else []
+        paint_mode = obj.extras.get("paint_mode", "-")
+        accepts = obj.extras.get("accepts", "-")
         print(
             f"[Select] {name} | visible={obj.visible} state={obj.state.value} "
-            f"color={obj.painted_color.value} glow={obj.glow_visible} "
-            f"highlighted={obj.highlighted} "
+            f"color={obj.painted_color.value} mode={paint_mode} accepts={accepts} "
+            f"glow={obj.glow_visible} highlighted={obj.highlighted} "
             f"pos=({obj.transform.position.x:.1f}, {obj.transform.position.y:.1f}, {obj.transform.position.z:.1f}) "
             f"variants={variants}"
         )

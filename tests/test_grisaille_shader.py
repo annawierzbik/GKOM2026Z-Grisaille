@@ -11,13 +11,15 @@ from pyglm import glm
 
 from src.core.scene import LightObject, WorldObject
 from src.core.types import Color, ObjectState
-from src.render.glb_loader import LEVEL_GLB_PATHS, CPUMaterial, load_glb_cpu
+from src.render.glb_loader import LEVEL_GLB_PATHS, load_glb_cpu
 from src.render.renderer3d import (
     MAX_LIGHTS,
     color_to_linear_rgb,
     compute_paint_emissive,
     compute_uv_offset,
+    get_accepted_colors,
     get_level_lighting_preset,
+    get_paint_mode,
     is_color_interactive_object,
     object_state_to_int,
     pack_scene_lights,
@@ -82,37 +84,42 @@ class TestPureCPUGrisailleHelpers:
             assert len(preset.ambient_sky) == 3
             assert len(preset.dir_light_color) == 3
 
-    def test_paint_tint_and_preserve_rules_on_real_levels(self) -> None:
-        l1 = load_glb_cpu(LEVEL_GLB_PATHS["L1"], decode_images=True)
+    def test_paint_mode_accepts_and_preserve_rules_on_real_levels(self) -> None:
+        l1 = load_glb_cpu(LEVEL_GLB_PATHS["L1"], decode_images=False)
+        l2 = load_glb_cpu(LEVEL_GLB_PATHS["L2"], decode_images=False)
         l3 = load_glb_cpu(LEVEL_GLB_PATHS["L3"], decode_images=False)
         fin = load_glb_cpu(LEVEL_GLB_PATHS["F"], decode_images=False)
 
-        # L1 flowerbed: greyscale texture -> tintable when painted with a color.
+        # L1 flowerbed: node paint_mode='tint', accepts='yellow,red,blue'.
         flower = l1.scene.objects["L1_flowerbed_flower_1"]
-        flower_mat = l1.materials[l1.meshes[l1.object_meshes["L1_flowerbed_flower_1"]].primitives[0].material_index]
-        assert flower_mat.is_achromatic is True
+        assert get_paint_mode(flower) == "tint"
+        assert get_accepted_colors(flower) == [Color.YELLOW, Color.RED, Color.BLUE]
         flower.state = ObjectState.PAINTED
         flower.painted_color = Color.RED
-        assert should_apply_paint_tint(flower, flower_mat) is True
-        assert compute_paint_emissive(flower, flower_mat, apply_tint=True) > 0.0
+        assert should_apply_paint_tint(flower) is True
+        assert compute_paint_emissive(flower, apply_tint=True) == pytest.approx(0.10)
 
-        # L1 gazebo lantern: iron frame stays iron, unlit glass takes yellow paint + luminous boost.
+        # L1 gazebo lantern: node paint_mode='reveal', accepts='yellow' -> never tinted.
         gazebo_lantern = l1.scene.objects["L1_gazebo_lantern"]
+        assert get_paint_mode(gazebo_lantern) == "reveal"
+        assert get_accepted_colors(gazebo_lantern) == [Color.YELLOW]
         gazebo_lantern.state = ObjectState.PAINTED
         gazebo_lantern.painted_color = Color.YELLOW
-        gl_mats = [l1.materials[p.material_index] for p in l1.meshes[l1.object_meshes["L1_gazebo_lantern"]].primitives]
-        iron_mat = next(m for m in gl_mats if "iron" in m.name)
-        glass_mat = next(m for m in gl_mats if "unlit" in m.name)
-        assert should_apply_paint_tint(gazebo_lantern, iron_mat) is False
-        assert should_apply_paint_tint(gazebo_lantern, glass_mat) is True
-        assert compute_paint_emissive(gazebo_lantern, glass_mat, apply_tint=True) >= 0.5
+        assert should_apply_paint_tint(gazebo_lantern) is False
+        assert compute_paint_emissive(gazebo_lantern, apply_tint=False) == 0.0
 
-        # L1 apple (color_source): keeps native colored red/brown/leaf materials, not double-tinted.
+        # L1 apple (color_source): initialized as PAINTED/RED directly from node extras['color'].
         apple = l1.scene.objects["L1_apple_1"]
-        apple.painted_color = Color.RED
-        apple_mat = l1.materials[l1.meshes[l1.object_meshes["L1_apple_1"]].primitives[0].material_index]
+        assert apple.state is ObjectState.PAINTED
+        assert apple.painted_color is Color.RED
         assert is_color_interactive_object(apple) is True
-        assert should_apply_paint_tint(apple, apple_mat) is False
+        assert should_apply_paint_tint(apple) is False
+
+        # L2 empty channel: now explicitly marked paintable + paint_mode='reveal' on the node.
+        ch = l2.scene.objects["L2_channel_A_P1"]
+        assert is_color_interactive_object(ch) is True
+        assert get_paint_mode(ch) == "reveal"
+        assert get_accepted_colors(ch) == [Color.RED]
 
         # L1 exit crack: keeps emissive color even while state == GREY.
         crack = l1.scene.objects["L1_crack"]
@@ -125,19 +132,34 @@ class TestPureCPUGrisailleHelpers:
         assert refl_mat.is_reflection is True
         assert should_preserve_grey_color(refl, refl_mat) is True
 
-        # F house window (`paint` material): always tintable & self-luminous when painted.
+        # L3 pond water: paint_mode='tint', accepts='blue,red', stays non-emissive.
+        pond = l3.scene.objects["L3_water_A"]
+        assert get_paint_mode(pond) == "tint"
+        assert get_accepted_colors(pond) == [Color.BLUE, Color.RED]
+        pond.state = ObjectState.PAINTED
+        pond.painted_color = Color.BLUE
+        assert should_apply_paint_tint(pond) is True
+        assert compute_paint_emissive(pond, apply_tint=True) == 0.0
+
+        # F house window: paint_mode='tint', accepts='green,violet,orange', glows softly when painted.
         win1 = fin.scene.objects["F_window_1"]
-        win1_mat = fin.materials[fin.meshes[fin.object_meshes["F_window_1"]].primitives[0].material_index]
-        assert win1_mat.is_paint_material is True
+        assert get_paint_mode(win1) == "tint"
+        assert get_accepted_colors(win1) == [Color.GREEN, Color.VIOLET, Color.ORANGE]
         win1.state = ObjectState.PAINTED
         win1.painted_color = Color.GREEN
-        assert should_apply_paint_tint(win1, win1_mat) is True
-        assert compute_paint_emissive(win1, win1_mat, apply_tint=True) >= 0.5
+        assert should_apply_paint_tint(win1) is True
+        assert compute_paint_emissive(win1, apply_tint=True) >= 0.5
 
-        # Synthetic non-paintable grey object stays untinted when GREY.
+        # Every paintable object across all 4 levels has valid paint_mode and non-empty accepts.
+        for loaded in (l1, l2, l3, fin):
+            for name, obj in loaded.scene.objects.items():
+                if obj.extras.get("paintable"):
+                    assert get_paint_mode(obj) in ("tint", "reveal"), f"{loaded.level_id}/{name}"
+                    assert len(get_accepted_colors(obj)) >= 1, f"{loaded.level_id}/{name}"
+
+        # Synthetic non-paintable grey object stays untinted.
         dummy = WorldObject(name="DECOR_rock", state=ObjectState.GREY, painted_color=Color.BLUE)
-        dummy_mat = CPUMaterial(index=0, name="rock", is_achromatic=True)
-        assert should_apply_paint_tint(dummy, dummy_mat) is False
+        assert should_apply_paint_tint(dummy) is False
 
     def test_l2_fits_all_17_lights_within_shader_limit(self) -> None:
         l2 = load_glb_cpu(LEVEL_GLB_PATHS["L2"], decode_images=False)

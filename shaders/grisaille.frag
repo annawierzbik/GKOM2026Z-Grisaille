@@ -8,7 +8,7 @@
 //   3. Grisaille state & color rules:
 //        - state 0 (SKETCH)  : graphite pencil-on-parchment with cross-hatching & crease outlines
 //        - state 1 (GREY)    : desaturated grisaille (or world level_saturation blend 0 -> 1)
-//        - state 2 (PAINTED) : full vivid color or paint-tint multiplication on paint/greyscale mats
+//        - state 2 (PAINTED) : paint_mode='tint' (luminance * u_paint_color) or 'reveal' (full texture)
 //   4. Multi-light Blinn-Phong (base hemisphere + directional fill + up to MAX_LIGHTS dynamic lights).
 //   5. Soft highlight rolloff, map-edge atmospheric fog, darkness-zone black fog, and linear -> sRGB.
 
@@ -38,7 +38,7 @@ uniform sampler2D u_normal_tex;
 // Grisaille object state & level closure saturation
 uniform int u_object_state;          // 0 = SKETCH, 1 = GREY, 2 = PAINTED
 uniform vec3 u_paint_color;          // Linear RGB for Color.YELLOW..VIOLET
-uniform int u_apply_paint_tint;      // 1 = colorize paint / achromatic paintable surface
+uniform int u_apply_paint_tint;      // 1 = node paint_mode == 'tint', 0 = 'reveal' / native colour source
 uniform float u_paint_emissive;      // Extra self-illumination when painted (windows, sun, stars)
 uniform int u_is_color_interactive;  // 1 = interactive color_source/paintable (strict grey when drained)
 uniform int u_preserve_color;        // 1 = keep color even in GREY (L3 reflections, cracks, characters)
@@ -289,7 +289,8 @@ void main() {
 
     // 3. Apply Grisaille state rules to albedo & emissive
     if (u_object_state == 2) {
-        // PAINTED: either tint a paint/greyscale material or display vivid native source colors.
+        // PAINTED: paint_mode='tint' multiplies greyscale luminance by u_paint_color;
+        // paint_mode='reveal' (and colour sources) show their own texture in full colour.
         if (u_apply_paint_tint != 0) {
             float luma = luminance(albedo);
             float detail = clamp(pow(max(luma, 0.001), 0.55) * 1.15, 0.16, 1.35);

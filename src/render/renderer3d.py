@@ -385,29 +385,50 @@ def object_state_to_int(state: ObjectState) -> int:
     return _OBJECT_STATE_CODE.get(state, 1)
 
 
+def get_paint_mode(obj: WorldObject) -> str | None:
+    """Return normalized node `paint_mode` (`'tint'` or `'reveal'`) from `obj.extras`, or `None`."""
+    raw = obj.extras.get("paint_mode")
+    if not raw:
+        return None
+    mode = str(raw).strip().lower()
+    return mode if mode in ("tint", "reveal") else None
+
+
+def get_accepted_colors(obj: WorldObject) -> list[Color]:
+    """Parse comma-separated `obj.extras['accepts']` into a list of `Color` values."""
+    raw = obj.extras.get("accepts")
+    if not raw:
+        return []
+    result: list[Color] = []
+    for token in str(raw).split(","):
+        color = _EXTRA_COLOR_LOOKUP.get(token.strip().lower())
+        if color is not None and color not in result:
+            result.append(color)
+    return result
+
+
 def is_color_interactive_object(obj: WorldObject) -> bool:
-    """True when an object is a colour source, paintable object, or L2 crack channel."""
-    if obj.extras.get("color_source") or obj.extras.get("paintable"):
-        return True
-    return "channel" in obj.name.lower()
+    """True when the node is marked `color_source` or `paintable` in glTF `extras`."""
+    return bool(obj.extras.get("color_source") or obj.extras.get("paintable"))
 
 
-def should_apply_paint_tint(obj: WorldObject, mat: CPUMaterial) -> bool:
-    """Return True if `obj.painted_color` should tint this primitive's surface."""
-    if obj.state is not ObjectState.PAINTED or obj.painted_color is Color.NONE:
-        return False
-    if mat.is_paint_material or mat.is_grey_paintable:
-        return True
-    return bool(not obj.extras.get("color_source") and mat.is_achromatic)
+def should_apply_paint_tint(obj: WorldObject) -> bool:
+    """Return True when a painted node uses `paint_mode: 'tint'` (never inspects materials)."""
+    return (
+        obj.state is ObjectState.PAINTED
+        and obj.painted_color is not Color.NONE
+        and get_paint_mode(obj) == "tint"
+    )
 
 
-def compute_paint_emissive(obj: WorldObject, mat: CPUMaterial, *, apply_tint: bool) -> float:
-    """Return extra linear self-illumination strength for painted tintable materials."""
+def compute_paint_emissive(obj: WorldObject, *, apply_tint: bool) -> float:
+    """Return extra linear self-illumination for tinted nodes (e.g. windows glow, water stays unlit)."""
     if not apply_tint:
         return 0.0
-    lower_mat = mat.name.lower()
     lower_obj = obj.name.lower()
-    if mat.is_paint_material or "unlit" in lower_mat or any(tok in lower_obj for tok in _LUMINOUS_PAINT_NAME_TOKENS):
+    if "water" in lower_obj:
+        return 0.0
+    if any(tok in lower_obj for tok in _LUMINOUS_PAINT_NAME_TOKENS):
         return 0.55
     return 0.10
 
@@ -913,16 +934,17 @@ class Renderer3D:
             state_code = object_state_to_int(obj.state)
             paint_rgb = color_to_linear_rgb(obj.painted_color)
             color_interactive = is_color_interactive_object(obj)
+            apply_tint = should_apply_paint_tint(obj)
+            paint_emissive = compute_paint_emissive(obj, apply_tint=apply_tint)
 
             for prim in mesh.primitives:
                 mat = resources.get_material(prim.material_index)
-                apply_tint = should_apply_paint_tint(obj, mat.cpu)
                 shading = _DrawShadingState(
                     uv_offset=uv_offset,
                     object_state=state_code,
                     paint_color=paint_rgb,
                     apply_paint_tint=apply_tint,
-                    paint_emissive=compute_paint_emissive(obj, mat.cpu, apply_tint=apply_tint),
+                    paint_emissive=paint_emissive,
                     is_color_interactive=color_interactive,
                     preserve_color=should_preserve_grey_color(obj, mat.cpu),
                 )
