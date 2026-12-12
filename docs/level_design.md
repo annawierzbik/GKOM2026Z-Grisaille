@@ -371,7 +371,7 @@ Notes on what we hand over to the programmers and in what form.
 
 ### Agreed with the programmers
 
-- [ ] **Grey and coloured look.** Proposal: single-colour objects have a normal colour texture and the shader desaturates them. Objects painted with different colours have a separate `paint` material with a greyscale texture that the shader multiplies by the colour.
+- [x] **Grey and coloured look.** Decided by node properties, not materials: every `paintable` object is drawn desaturated (or as a sketch) until painted. `paint_mode: reveal` objects (one right colour) then show their own texture in full colour; `paint_mode: tint` objects (several possible colours) show the greyscale of their texture multiplied by the painted colour. `accepts` lists the colours an object reacts to. See `AGENTS.md` → *Painting*.
 - [ ] **Sketch look.** A separate pencil-line texture (easier for the programmers) or a shader effect.
 - [ ] **Format.** glTF 2.0 (.glb) for everything.
 - [ ] **Marker names** in the level blockouts (list below).
@@ -383,7 +383,7 @@ Notes on what we hand over to the programmers and in what form.
 - Origin where the object rotates or stands: vortices in the centre, gate on the hinge, plant at the base, character between the feet.
 - Normals facing outwards (Overlays → Face Orientation, all blue), no holes, Shade Flat.
 - Textures: a colour atlas (a small image with colour squares, UVs placed on the squares) or a custom texture, max 1024×1024.
-- Names: `L1_lantern`, `L2_horse`, `F_vortex_1`. The material for painting is called `paint`.
+- Names: `L1_lantern`, `L2_horse`, `F_vortex_1`. Paintability, accepted colours and the painted look are node properties (`paintable`, `accepts`, `paint_mode`), not materials.
 - Object states (sketch, blooming, wilted…) as separate models with the suffix `_sketch`, `_blooming`, `_wilted`, or as an animation.
 
 ### Level blockouts
@@ -402,7 +402,7 @@ Each level is one Blender scene exported to .glb. Special places are marked with
 
 ### Work order
 
-1. Test piece: Lucienne with a walk cycle, a lantern (one colour), a flowerbed flower (`paint` material), a small blockout of level 1 puzzle 1 with markers. Hand it over to the programmers and check that it works.
+1. Test piece: Lucienne with a walk cycle, a lantern (one colour), a flowerbed flower (`paint_mode: tint`), a small blockout of level 1 puzzle 1 with markers. Hand it over to the programmers and check that it works.
 2. Adjust the rules after the test.
 3. Level 1 complete → level 2 → level 3 → finale.
 4. UI and prologue cards in parallel, while the models wait for the programmers.
@@ -417,7 +417,7 @@ Each level is one Blender scene exported to .glb. Special places are marked with
 
 - [x] house with a porch, wicket gate and fence, torn drawing
 - [x] apple tree, cornflowers, marigolds, sunflower, rose
-- [x] 5-flower flowerbed: sketch, blooming, wilted (flowers with the `paint` material)
+- [x] 5-flower flowerbed: sketch, blooming, wilted (`paint_mode: tint`)
 - [x] stream with a footbridge: broken, glued
 - [x] wall with ivy: sketch, ladder
 - [x] gazebo, 2 lanterns, sun
@@ -448,14 +448,14 @@ Each level is one Blender scene exported to .glb. Special places are marked with
 - [x] raft, jetty, log with a note
 - [x] forget-me-nots, kingfisher
 - [x] Ophelia with poppies in her hair: lying, standing up
-- [x] 5 lilies: closed, open (`paint` material)
+- [x] 5 lilies: closed, open (`paint_mode: tint`)
 - [x] reflections in the water (complementary colours)
 - [x] moon, paper lantern on the water
 - [x] weeping willow: sketch, grown over the water, grown upwards
 
 ### Asset list: finale (The Starry Night)
 
-- [x] street with three houses: windows (`paint` material), doors, sketched signs
+- [x] street with three houses: windows (`paint_mode: tint`), doors, sketched signs
 - [x] well, square with a lantern, cart (lure)
 - [x] low wall with the cat
 - [x] forge with a shutter (ivy: sketch, bloomed) and a hearth

@@ -66,7 +66,7 @@ All names are English.
 
 A state change is handled in one of four ways:
 
-1. **Shader state.** `sketch` → `grey` → painted is the same mesh drawn differently (desaturate, multiply the `paint` material by a colour, pencil-sketch look).
+1. **Shader state.** `sketch` → `grey` → painted is the same mesh drawn differently: pencil-sketch look, then desaturated texture, then the painted look chosen by `paint_mode` (see *Painting* below).
 2. **Transform.** Some objects only move. The L1 footbridge halves rotate from `rot_x_broken` to `rot_x_fixed` (radians, local X). The L1 wicket gate swings on its hinge (`hinge_local`).
 3. **Appear in place.** Objects with `visible_at_start: false` (the cracks to the next level, the finale figure sketch) are already placed. Hide them at load and show them when triggered.
 4. **Variant models (L2, L3, F).** Separate prefab meshes with `variant: true` and `variant_of: <base object name>`. They sit in a row **outside the map at x ≈ −200**. To switch state, hide the base object and draw the variant with the base object's transform (origins are at the base of each model). Examples:
@@ -83,10 +83,12 @@ A state change is handled in one of four ways:
 | Property | Meaning |
 |---|---|
 | `interactive` | the player can target it |
-| `paintable` | can be painted; starts grey (`grey_paintable` material) or as a sketch |
+| `paintable` | can be painted; starts as `sketch` or `grey` |
+| `accepts` | comma-separated colours the object reacts to, e.g. `"yellow,red,blue"`; any other colour does nothing and returns to the slot |
+| `paint_mode` | `tint` or `reveal`: how the object looks once painted (see *Painting* below) |
 | `color_source` | the pipette can take a colour from it; give it a highlight/outline |
+| `color` | on colour sources: the colour the pipette takes |
 | `state` | initial state: `sketch`, `grey`, `closed`, `lit`, `broken`, `full`, `empty`, `drifting`, `watching`, `torn`, … |
-| `accepts` | colours the object reacts to |
 | `effect` | what happens when it gets an accepted colour |
 | `correct_color` | the colour that solves this object (lilies, windows) |
 | `opens`, `owner`, `start_direction`, `rotation`, `order`, `target`, `source`, `remove_when`, `z_by_level`, `pond`, `access` | puzzle-specific data, explained in `docs/level_design.md` |
@@ -99,10 +101,18 @@ A state change is handled in one of four ways:
 
 Colour values are always one of `red`, `yellow`, `blue`, `green`, `orange`, `violet`.
 
-### Materials
+### Painting
 
-- `paint`: on objects painted with different colours (lily petals, windows). The texture is greyscale; multiply it by the painted colour in the shader.
-- `grey_paintable`: the neutral grey of unpainted paintable objects.
+**Everything about painting is on the node (`node.extras`), never on the material.** An object can be painted if it has `paintable: true`; which colours it reacts to is in `accepts`; how it looks afterwards is in `paint_mode`:
+
+- `tint`: the object can take different colours (flowerbed flowers, lilies, ponds, finale windows, the cart, the figure sketch). Draw the greyscale (luminance) of its texture multiplied by the painted colour.
+- `reveal`: the object has one right colour (lanterns, sun, moon, stars, ivy, vine, willow, cypress, torches, channels, the horse…). Draw its texture desaturated until it is painted, then its own texture in full colour.
+
+Before painting, every paintable object is drawn desaturated (`grey`) or as a pencil sketch (`sketch`), whatever its `paint_mode`. A painted object becomes a colour source itself (see `docs/level_design.md`).
+
+Materials don't carry game logic. Two names you may still see:
+- `paint`: only on the three finale windows; its texture is already greyscale. Treat it like any other `tint` object.
+- `grey_paintable`: a plain grey material on a few paintable objects.
 
 ## Game rules agents tend to get wrong
 
@@ -117,6 +127,30 @@ Colour values are always one of `red`, `yellow`, `blue`, `green`, `orange`, `vio
 - All in-game text is English. Use `UI/CormorantGaramond-*.ttf` for text and `UI/unifrakturmaguntia.ttf` for titles.
 - Slot coordinates are in `UI/palette_slots.txt` and `UI/mixing_tray_slots.txt`. Window and plaque positions on the transition screen are in `UI/README.txt`.
 - Note screen: a full-screen black quad at about 65% alpha, the note image centred on top, and "click to close" rendered by the engine.
+
+## Reading properties with pygltflib
+
+All game data is in `extras` on the **node** (the object), not on the mesh or the material:
+
+```python
+from pygltflib import GLTF2
+
+gltf = GLTF2().load("levels/L1/L1_level.glb")
+for node in gltf.nodes:
+    extras = node.extras or {}
+    if extras.get("paintable"):
+        accepts = extras["accepts"].split(",")      # e.g. ["yellow", "red", "blue"]
+        mode = extras["paint_mode"]                  # "tint" or "reveal"
+        print(node.name, extras.get("state"), accepts, mode, extras.get("correct_color"))
+```
+
+Example node from `L1_level.glb`:
+
+```json
+{"name": "L1_flowerbed_flower_1", "mesh": 78,
+ "extras": {"interactive": true, "paintable": true, "state": "sketch",
+            "accepts": "yellow,red,blue", "paint_mode": "tint", "correct_color": "yellow"}}
+```
 
 ## Code architecture (Python + ModernGL)
 
