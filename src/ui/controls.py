@@ -74,6 +74,7 @@ def player_command(inp: InputState) -> PlayerCommand:
         run=held(inp, Action.RUN),
         pour=pressed(inp, Action.POUR),
         let_go=pressed(inp, Action.LET_GO),
+        interact=pressed(inp, Action.INTERACT),
     )
     if not cursor_free:
         cmd.look_dx, cmd.look_dy = inp.mouse_dx, inp.mouse_dy

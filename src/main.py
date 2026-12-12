@@ -9,11 +9,12 @@ Usage: python -m src.main [L1|L2|L3|F]
 from __future__ import annotations
 
 import argparse
+from itertools import combinations
 
 from pyglm import glm
 
 from src.core import AABB, Color, WorldObject
-from src.gameplay.palette import Pigment
+from src.gameplay.palette import Palette, Pigment, mix_colors
 from src.gameplay.session import Session
 from src.level_loading import load_level
 from src.render.glb_loader import LEVEL_GLB_PATHS
@@ -23,6 +24,19 @@ from src.ui import controls
 from src.ui.controls import Action
 
 _PLAYER_BOX = "DEBUG_player"
+_KEY_M = 77  # TEMPORARY: mixes two slots until the HUD has the mixing tray
+
+
+def mix_first_pair(palette: Palette) -> str:
+    """TEMPORARY stand-in for the mixing tray: mix the first two slots that can be mixed."""
+    for a, b in combinations(range(len(palette.slots)), 2):
+        first, second = palette.slots[a], palette.slots[b]
+        if first and second and mix_colors(first.color, second.color):
+            palette.drop_slot_in_tray(a)
+            palette.drop_slot_in_tray(b)
+            palette.take_tray_result(a)
+            return f"MIXED {palette.slots[a].color.value.upper()}"
+    return "NOTHING_TO_MIX"
 
 
 class App:
@@ -52,6 +66,8 @@ class App:
         self.window.set_cursor_locked(not controls.held(inp, Action.FREE_CURSOR))
 
         self.session.update(dt, controls.player_command(inp))
+        if _KEY_M in inp.keys_pressed:
+            self._message = mix_first_pair(self.session.palette)
         self._update_title()
         self.draw()
         self.window.swap_buffers()
@@ -87,6 +103,8 @@ class App:
         palette = self.session.palette
         if self.session.results:
             self._message = self.session.results[-1].name
+        for event in self.session.events:
+            print(event)  # until the UI shows them
         selected = palette.selected
         if isinstance(selected, Color):
             selected = selected.value

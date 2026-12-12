@@ -177,6 +177,30 @@ class CollisionWorld:
         return min(1.0, ray_triangles(origin, direction, np.concatenate(chunks)))
 
 
+class PathMover:
+    """Moves a point along a polyline at constant speed, ignoring collisions."""
+
+    def __init__(self, points: list[glm.vec3], speed: float) -> None:
+        self.position = glm.vec3(points[0])
+        self._points = points[1:]
+        self._speed = speed
+
+    @property
+    def done(self) -> bool:
+        return not self._points
+
+    def update(self, dt: float) -> None:
+        budget = self._speed * dt
+        while self._points and budget > 0.0:
+            to_next = self._points[0] - self.position
+            distance = glm.length(to_next)
+            if distance > budget:
+                self.position = self.position + to_next * (budget / distance)
+                return
+            self.position = glm.vec3(self._points.pop(0))
+            budget -= distance
+
+
 @dataclass
 class CharacterBody:
     """Upright capsule; `position` is the point between the feet."""

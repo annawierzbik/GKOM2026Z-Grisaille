@@ -45,6 +45,7 @@ class PaintSystem:
         self._palette = palette
         self.pigments: dict[str, Pigment] = {}  # pigment currently on each painted object
         self._source_colors: dict[str, Color] = {}
+        self._primary: dict[str, str] = {}  # linked object -> the one that holds the pigment
         self._glowing = {name for name, obj in scene.objects.items() if obj.glow_visible}
 
         for name, obj in scene.objects.items():
@@ -53,15 +54,20 @@ class PaintSystem:
                 self._source_colors[name] = color
                 self._put(name, Pigment(color, (name,)))
 
+    def link(self, primary: str, *others: str) -> None:
+        """Make several objects share one pigment, like the two halves of a footbridge."""
+        self._primary.update(dict.fromkeys(others, primary))
+
     def is_source(self, name: str) -> bool:
-        return name in self.pigments
+        return self._primary.get(name, name) in self.pigments
 
     def is_paintable(self, name: str) -> bool:
         obj = self._scene.objects.get(name)
-        return obj is not None and bool(obj.extras.get("paintable")) and name not in self.pigments
+        return obj is not None and bool(obj.extras.get("paintable")) and not self.is_source(name)
 
     def take(self, name: str) -> TakeResult:
         """Draw the colour of an object into the pipette; the object turns grey."""
+        name = self._primary.get(name, name)
         if name not in self.pigments:
             return TakeResult.NOT_A_SOURCE
         if self._palette.pipette is not None:
@@ -71,6 +77,7 @@ class PaintSystem:
 
     def paint(self, name: str) -> PaintResult:
         """Move the selected colour onto an object. On failure the colour stays on the palette."""
+        name = self._primary.get(name, name)
         pigment = self._palette.selected_pigment
         if pigment is None:
             return PaintResult.NO_COLOR
@@ -115,22 +122,23 @@ class PaintSystem:
 
     # --- Internals ---
 
-    def _object(self, name: str) -> WorldObject:
-        return self._scene.objects[name]
+    def _group(self, name: str) -> list[WorldObject]:
+        names = [name, *(other for other, primary in self._primary.items() if primary == name)]
+        return [self._scene.objects[n] for n in names]
 
     def _put(self, name: str, pigment: Pigment) -> None:
         self.pigments[name] = pigment
-        obj = self._object(name)
-        obj.state = ObjectState.PAINTED
-        obj.painted_color = pigment.color
-        obj.glow_visible = name in self._glowing
+        for obj in self._group(name):
+            obj.state = ObjectState.PAINTED
+            obj.painted_color = pigment.color
+            obj.glow_visible = obj.name in self._glowing
         self._set_light(name, True)
 
     def _clear(self, name: str) -> Pigment:
-        obj = self._object(name)
-        obj.state = ObjectState.GREY
-        obj.painted_color = Color.NONE
-        obj.glow_visible = False
+        for obj in self._group(name):
+            obj.state = ObjectState.GREY
+            obj.painted_color = Color.NONE
+            obj.glow_visible = False
         self._set_light(name, False)
         return self.pigments.pop(name)
 

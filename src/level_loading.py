@@ -30,6 +30,9 @@ GROUND_MESH_NAMES: dict[str, tuple[str, ...]] = {
     "F": ("F_terrain_village", "F_plateau", "F_hill"),
 }
 
+# Largest difference between RGB channels (0-255) that still counts as a grey texture.
+_GREY_CHROMA = 25
+
 
 def load_level_cpu(level_id: str, *, decode_images: bool = True) -> LoadedLevelCPU:
     """Load a level without OpenGL, with `scene.ground` and character extras filled in."""
@@ -38,6 +41,8 @@ def load_level_cpu(level_id: str, *, decode_images: bool = True) -> LoadedLevelC
         loaded.scene.ground[name] = _ground_mesh(loaded, name)
     for name, ref in loaded.character_meshes.items():
         loaded.scene.characters[name].extras = ref.extras
+    if decode_images:
+        _tint_grey_reveal_objects(loaded)
     return loaded
 
 
@@ -54,3 +59,37 @@ def _ground_mesh(loaded: LoadedLevelCPU, name: str) -> CollisionMesh:
         [transform_points(p.positions, matrix)[p.indices.reshape(-1, 3)] for p in mesh.primitives]
     ).astype(np.float32)
     return CollisionMesh(name, compute_aabb_from_points(triangles.reshape(-1, 3)), triangles)
+
+
+def _tint_grey_reveal_objects(loaded: LoadedLevelCPU) -> None:
+    """WORKAROUND: draw `reveal` objects as `tint` while their textures are still grey.
+
+    `reveal` shows an object's own texture once painted, but most of them were exported grey, so
+    painting changed nothing on screen. An object with a coloured texture is left alone, so this
+    stops applying by itself once the art is updated.
+    """
+    for name, obj in loaded.scene.objects.items():
+        if obj.extras.get("paint_mode") == "reveal" and _is_grey(loaded, name):
+            obj.extras["paint_mode"] = "tint"
+
+
+def _is_grey(loaded: LoadedLevelCPU, name: str) -> bool:
+    """True when the texture has no visible colour at any of the mesh's vertices."""
+    for prim in loaded.meshes[loaded.object_meshes[name]].primitives:
+        if prim.material_index is None:
+            continue
+        material = loaded.materials[prim.material_index]
+        colors = np.full((1, 3), 255.0)
+        if material.base_color_texture is not None:
+            image = loaded.images[material.base_color_texture]
+            pixels = np.frombuffer(image.rgba_bytes, np.uint8).reshape(image.height, image.width, 4)
+            uv = prim.uvs % 1.0
+            x = np.minimum((uv[:, 0] * image.width).astype(int), image.width - 1)
+            y = np.minimum((uv[:, 1] * image.height).astype(int), image.height - 1)
+            colors = pixels[y, x, :3].astype(np.float64)
+        colors = colors * material.base_color_factor[:3]
+        chroma = colors.max(axis=1) - colors.min(axis=1)
+        # A percentile, so that a few stray pixels don't make an object count as coloured.
+        if np.percentile(chroma, 90) >= _GREY_CHROMA:
+            return False
+    return True
