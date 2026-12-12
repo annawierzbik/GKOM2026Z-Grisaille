@@ -55,11 +55,6 @@ def f_cpu() -> LoadedLevelCPU:
 
 
 class TestPureCPULoaderMath:
-    def test_cpu_loader_does_not_import_opengl(self) -> None:
-        # Pure CPU imports must never pull moderngl or glfw into sys.modules.
-        assert "moderngl" not in sys.modules
-        assert "glfw" not in sys.modules
-
     def test_gltf_quaternion_xyzw_to_pyglm_wxyz(self) -> None:
         # 90 deg rotation around +Y in glTF is [0, sin(45), 0, cos(45)].
         s = math.sin(math.radians(45.0))

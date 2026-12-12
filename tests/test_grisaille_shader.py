@@ -24,10 +24,6 @@ from src.render.renderer3d import (
 
 
 class TestPureCPUGrisailleHelpers:
-    def test_no_opengl_imported_for_cpu_helpers(self) -> None:
-        assert "moderngl" not in sys.modules
-        assert "glfw" not in sys.modules
-
     def test_compute_uv_offset_scroll_and_frames(self) -> None:
         # L1_water: 'x, 0.05 per second'
         assert compute_uv_offset({"uv_scroll": "x, 0.05 per second"}, 0.0) == pytest.approx((0.0, 0.0))

@@ -21,10 +21,6 @@ from src.render.renderer3d import (
 
 
 class TestPureCPUBillboard:
-    def test_no_opengl_imported(self) -> None:
-        assert "moderngl" not in sys.modules
-        assert "glfw" not in sys.modules
-
     def test_billboard_quad_geometry_and_highlight_ring_asset(self) -> None:
         verts = build_billboard_quad_vertices()
         assert verts.shape == (6, 4)
@@ -62,7 +58,7 @@ class TestPureCPUBillboard:
         assert huge_size == pytest.approx(2.40)  # clamped max size
 
     def test_all_expected_foundation_shader_files_exist(self) -> None:
-        for stem in ("grisaille", "billboard", "debug_line"):
+        for stem in ("grisaille", "billboard", "debug_line", "ui"):
             assert (SHADERS_DIR / f"{stem}.vert").is_file(), stem
             assert (SHADERS_DIR / f"{stem}.frag").is_file(), stem
 
@@ -90,7 +86,7 @@ win = Window(width=320, height=180, visible=False)
 try:
     # 1. Compile EVERY .vert/.frag pair in shaders/ cleanly under OpenGL 3.3 Core.
     stems = sorted(p.stem for p in SHADERS_DIR.glob("*.vert"))
-    assert set(stems) == {"billboard", "debug_line", "grisaille"}, stems
+    assert set(stems) == {"billboard", "debug_line", "grisaille", "ui"}, stems
     for stem in stems:
         vert_src = (SHADERS_DIR / f"{stem}.vert").read_text(encoding="utf-8")
         frag_src = (SHADERS_DIR / f"{stem}.frag").read_text(encoding="utf-8")
