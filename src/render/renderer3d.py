@@ -1,4 +1,4 @@
-"""3D scene renderer (Grisaille shader, multi-light Blinn-Phong, Normal Mapping, F1 debug overlay)."""
+"""3D scene renderer (Grisaille states, highlight billboard, and F1 debug overlay)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from PIL import Image
 from pyglm import glm
 
 from src.core.scene import LevelScene, LightObject, TriggerZone, WorldObject
-from src.core.types import AABB, CollisionMesh, Color, ObjectState, Transform
+from src.core.types import AABB, CollisionMesh, Color, ObjectState
 from src.render.glb_loader import CPUMaterial, GPUMaterial, GPUMesh, GPUPrimitive, GPUResources
 
 if TYPE_CHECKING:
@@ -23,20 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SHADERS_DIR = REPO_ROOT / "shaders"
 HIGHLIGHT_RING_PATH = REPO_ROOT / "UI" / "highlight_ring.png"
 
-# Must match `#define MAX_LIGHTS 24` in shaders/grisaille.frag.
-MAX_LIGHTS: int = 24
-
-# OpenGL GL_TEXTURE_CUBE_MAP face upload order (+X, -X, +Y, -Y, +Z, -Z).
-SKYBOX_FACE_ORDER: tuple[str, ...] = ("px", "nx", "py", "ny", "pz", "nz")
-
-LEVEL_SKY_DIRS: dict[str, Path] = {
-    "L1": REPO_ROOT / "levels" / "L1" / "sky",
-    "L2": REPO_ROOT / "levels" / "L2" / "sky",
-    "L3": REPO_ROOT / "levels" / "L3" / "sky",
-    "F": REPO_ROOT / "levels" / "F" / "sky",
-}
-
-# Fallback clear colors when skybox is disabled or unavailable (e.g. calibration scene).
+# Background clear colors per level.
 _LEVEL_CLEAR_COLORS: dict[str, tuple[float, float, float, float]] = {
     "L1": (0.12, 0.15, 0.20, 1.0),
     "L2": (0.11, 0.08, 0.09, 1.0),
@@ -59,6 +46,15 @@ _OBJECT_STATE_CODE: dict[ObjectState, int] = {
     ObjectState.SKETCH: 0,
     ObjectState.GREY: 1,
     ObjectState.PAINTED: 2,
+}
+
+_EXTRA_COLOR_LOOKUP: dict[str, Color] = {
+    "yellow": Color.YELLOW,
+    "red": Color.RED,
+    "blue": Color.BLUE,
+    "green": Color.GREEN,
+    "orange": Color.ORANGE,
+    "violet": Color.VIOLET,
 }
 
 _LUMINOUS_PAINT_NAME_TOKENS: tuple[str, ...] = (
@@ -88,66 +84,6 @@ _AABB_EDGE_INDICES: tuple[tuple[int, int], ...] = (
 
 _PATROL_NUM_RE = re.compile(r"^LADY_PATROL_(\d+)$")
 _FLOAT_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
-
-
-@dataclass(frozen=True)
-class LevelLightingPreset:
-    """Base ambient hemisphere and subtle directional fill for a level."""
-
-    ambient_sky: tuple[float, float, float]
-    ambient_ground: tuple[float, float, float]
-    dir_light_dir: tuple[float, float, float]
-    dir_light_color: tuple[float, float, float]
-
-
-_LEVEL_LIGHTING_PRESETS: dict[str, LevelLightingPreset] = {
-    "L1": LevelLightingPreset(
-        ambient_sky=(0.24, 0.28, 0.36),
-        ambient_ground=(0.10, 0.11, 0.12),
-        dir_light_dir=(0.40, 0.84, 0.36),
-        dir_light_color=(0.30, 0.31, 0.34),
-    ),
-    "L2": LevelLightingPreset(
-        ambient_sky=(0.11, 0.10, 0.14),
-        ambient_ground=(0.04, 0.04, 0.05),
-        dir_light_dir=(-0.35, 0.78, 0.50),
-        dir_light_color=(0.16, 0.14, 0.18),
-    ),
-    "L3": LevelLightingPreset(
-        ambient_sky=(0.14, 0.19, 0.24),
-        ambient_ground=(0.06, 0.08, 0.09),
-        dir_light_dir=(0.30, 0.85, -0.42),
-        dir_light_color=(0.18, 0.22, 0.26),
-    ),
-    "F": LevelLightingPreset(
-        ambient_sky=(0.12, 0.15, 0.25),
-        ambient_ground=(0.05, 0.06, 0.09),
-        dir_light_dir=(0.45, 0.80, -0.38),
-        dir_light_color=(0.18, 0.21, 0.30),
-    ),
-}
-
-_DEFAULT_LIGHTING_PRESET = _LEVEL_LIGHTING_PRESETS["L1"]
-
-
-@dataclass(frozen=True)
-class LevelFogPreset:
-    """Atmospheric map-edge fog parameters calibrated to each level's skybox horizon."""
-
-    color_srgb: tuple[float, float, float]
-    start: float
-    end: float
-    max_opacity: float
-
-
-_LEVEL_FOG_PRESETS: dict[str, LevelFogPreset] = {
-    "L1": LevelFogPreset(color_srgb=(0.68, 0.70, 0.63), start=24.0, end=88.0, max_opacity=0.88),
-    "L2": LevelFogPreset(color_srgb=(0.19, 0.22, 0.25), start=28.0, end=115.0, max_opacity=0.90),
-    "L3": LevelFogPreset(color_srgb=(0.22, 0.27, 0.26), start=24.0, end=100.0, max_opacity=0.88),
-    "F": LevelFogPreset(color_srgb=(0.15, 0.19, 0.29), start=26.0, end=105.0, max_opacity=0.88),
-}
-
-_DEFAULT_FOG_PRESET = LevelFogPreset(color_srgb=(0.18, 0.20, 0.24), start=30.0, end=110.0, max_opacity=0.80)
 
 
 @dataclass(frozen=True)
@@ -184,10 +120,8 @@ class RenderStats:
     triangles: int = 0
     visible_objects: int = 0
     transparent_draws: int = 0
-    glow_draws: int = 0
     billboard_draws: int = 0
     debug_lines: int = 0
-    active_lights: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -195,90 +129,14 @@ class RenderStats:
             "triangles": self.triangles,
             "visible_objects": self.visible_objects,
             "transparent_draws": self.transparent_draws,
-            "glow_draws": self.glow_draws,
             "billboard_draws": self.billboard_draws,
             "debug_lines": self.debug_lines,
-            "active_lights": self.active_lights,
         }
 
 
 # ---------------------------------------------------------------------------
-# Pure CPU Grisaille shader helpers (OpenGL-free, unit-testable)
+# Pure CPU Grisaille & billboard helpers (OpenGL-free, unit-testable)
 # ---------------------------------------------------------------------------
-
-
-def get_level_lighting_preset(level_id: str) -> LevelLightingPreset:
-    """Return base ambient & directional fill preset for a level ID."""
-    return _LEVEL_LIGHTING_PRESETS.get(level_id.upper(), _DEFAULT_LIGHTING_PRESET)
-
-
-def get_level_fog_preset(level_id: str) -> LevelFogPreset:
-    """Return map-edge atmospheric fog preset matching the level's skybox horizon."""
-    return _LEVEL_FOG_PRESETS.get(level_id.upper(), _DEFAULT_FOG_PRESET)
-
-
-def skybox_face_paths(level_id: str) -> list[Path] | None:
-    """Return the 6 skybox PNG paths in OpenGL cubemap order (`+X,-X,+Y,-Y,+Z,-Z`) if present."""
-    sky_dir = LEVEL_SKY_DIRS.get(level_id.upper())
-    if sky_dir is None or not sky_dir.is_dir():
-        return None
-    paths = [sky_dir / f"sky_{face}.png" for face in SKYBOX_FACE_ORDER]
-    if not all(p.is_file() for p in paths):
-        return None
-    return paths
-
-
-def load_skybox_cubemap_cpu(level_id: str) -> tuple[int, bytes] | None:
-    """Load all 6 skybox faces as concatenated top-down RGB bytes for `ctx.texture_cube()`.
-
-    Faces in `levels/*/sky/sky_*.png` already match OpenGL's native top-down cubemap layout
-    (verified with 0.0 edge diff across all 12 seams), so no flipping or rotation is applied.
-    """
-    paths = skybox_face_paths(level_id)
-    if paths is None:
-        return None
-
-    chunks: list[bytes] = []
-    face_size: int | None = None
-    for path in paths:
-        with Image.open(path) as img:
-            rgb = img.convert("RGB")
-            if face_size is None:
-                face_size = min(rgb.width, rgb.height)
-            if rgb.size != (face_size, face_size):
-                rgb = rgb.resize((face_size, face_size), Image.Resampling.BILINEAR)
-            chunks.append(rgb.tobytes())
-
-    if face_size is None or face_size <= 0:
-        return None
-    return (face_size, b"".join(chunks))
-
-
-def build_skybox_cube_vertices() -> np.ndarray:
-    """Build 36 `(x, y, z)` float32 triangle vertices for a unit skybox cube `[-1, +1]^3`."""
-    return np.array(
-        [
-            # -Z
-            [-1.0, 1.0, -1.0], [-1.0, -1.0, -1.0], [1.0, -1.0, -1.0],
-            [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0],
-            # -X
-            [-1.0, -1.0, 1.0], [-1.0, -1.0, -1.0], [-1.0, 1.0, -1.0],
-            [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0], [-1.0, -1.0, 1.0],
-            # +X
-            [1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0], [1.0, 1.0, -1.0], [1.0, -1.0, -1.0],
-            # +Z
-            [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0],
-            # +Y
-            [-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [-1.0, 1.0, -1.0],
-            # -Y
-            [-1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [1.0, -1.0, -1.0],
-            [1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [1.0, -1.0, 1.0],
-        ],
-        dtype=np.float32,
-    )
 
 
 def build_billboard_quad_vertices() -> np.ndarray:
@@ -302,37 +160,6 @@ def load_rgba_image_cpu(path: Path) -> tuple[int, int, bytes]:
     with Image.open(path) as img:
         rgba = img.convert("RGBA")
         return (rgba.width, rgba.height, rgba.tobytes())
-
-
-_GLOW_BASE_SRGB: tuple[float, float, float] = (1.0, 0.96, 0.78)
-
-_EXTRA_COLOR_LOOKUP: dict[str, Color] = {
-    "yellow": Color.YELLOW,
-    "red": Color.RED,
-    "blue": Color.BLUE,
-    "green": Color.GREEN,
-    "orange": Color.ORANGE,
-    "violet": Color.VIOLET,
-}
-
-
-def compute_glow_color_srgb(obj: WorldObject) -> tuple[float, float, float]:
-    """Compute warm cream-gold aura color for `*_glow`, subtly tinted by the source's colour."""
-    color = obj.painted_color
-    if color is Color.NONE:
-        raw = str(obj.extras.get("color", obj.extras.get("source", ""))).strip().lower()
-        color = _EXTRA_COLOR_LOOKUP.get(raw, Color.NONE)
-
-    if color is Color.NONE:
-        return _GLOW_BASE_SRGB
-
-    pr, pg, pb = PAINT_COLOR_SRGB[color]
-    br, bg, bb = _GLOW_BASE_SRGB
-    return (
-        br * 0.72 + pr * 0.28,
-        bg * 0.72 + pg * 0.28,
-        bb * 0.72 + pb * 0.28,
-    )
 
 
 def compute_highlight_billboard_placement(
@@ -489,53 +316,6 @@ def compute_uv_offset(extras: dict[str, Any], elapsed_time: float) -> tuple[floa
     return (du, dv)
 
 
-def pack_scene_lights(
-    lights: dict[str, LightObject],
-    camera_pos: glm.vec3,
-    *,
-    max_lights: int = MAX_LIGHTS,
-) -> tuple[int, np.ndarray, np.ndarray]:
-    """Pack enabled `LevelScene.lights` into uniform arrays for `grisaille.frag`.
-
-    Returns `(active_count, pos_radius[max_lights, 4], color_intensity[max_lights, 4])`.
-    Global/wide lights (`radius >= 50 m`) are prioritized first, then nearest lights to `camera_pos`.
-    """
-    pos_radius = np.zeros((max_lights, 4), dtype=np.float32)
-    color_intensity = np.zeros((max_lights, 4), dtype=np.float32)
-
-    enabled = [
-        light
-        for light in lights.values()
-        if light.enabled and light.intensity > 0.0 and light.radius > 0.0
-    ]
-    if not enabled:
-        return (0, pos_radius, color_intensity)
-
-    if len(enabled) > max_lights:
-        enabled.sort(
-            key=lambda l: (
-                0 if l.radius >= 50.0 else 1,
-                float(glm.length2(l.position - camera_pos)),
-                l.name,
-            )
-        )
-        enabled = enabled[:max_lights]
-
-    for idx, light in enumerate(enabled):
-        pos_radius[idx, 0] = float(light.position.x)
-        pos_radius[idx, 1] = float(light.position.y)
-        pos_radius[idx, 2] = float(light.position.z)
-        pos_radius[idx, 3] = float(light.radius)
-
-        # Gentle gamma linearization gives richer warm gold / ember red / cold blue light pools.
-        color_intensity[idx, 0] = max(0.0, float(light.color.x)) ** 1.8
-        color_intensity[idx, 1] = max(0.0, float(light.color.y)) ** 1.8
-        color_intensity[idx, 2] = max(0.0, float(light.color.z)) ** 1.8
-        color_intensity[idx, 3] = float(light.intensity)
-
-    return (len(enabled), pos_radius, color_intensity)
-
-
 # ---------------------------------------------------------------------------
 # Pure CPU wireframe vertex builders (pos.xyz, color.rgb) float32
 # ---------------------------------------------------------------------------
@@ -631,7 +411,7 @@ def build_triggers_wireframe_vertices(triggers: dict[str, TriggerZone]) -> np.nd
     return np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
 
 
-def build_markers_wireframe_vertices(markers: dict[str, Transform]) -> np.ndarray:
+def build_markers_wireframe_vertices(markers: dict[str, Any]) -> np.ndarray:
     """Build colored 3D crosses, vertical beacons, and Lady patrol paths for scene markers."""
     verts: list[tuple[float, float, float, float, float, float]] = []
     patrol_points: list[tuple[int, glm.vec3]] = []
@@ -740,7 +520,7 @@ def build_debug_overlay_vertices(scene: LevelScene, flags: DebugOverlayFlags) ->
 
 
 class Renderer3D:
-    """Grisaille 3D renderer (multi-light Blinn-Phong, Normal Mapping, states) + F1 debug overlay."""
+    """Grisaille foundation 3D renderer (states, saturation, UV anim, highlight ring, F1 debug)."""
 
     def __init__(self, ctx: moderngl.Context, shaders_dir: Path = SHADERS_DIR) -> None:
         self._ctx = ctx
@@ -750,14 +530,6 @@ class Renderer3D:
         grisaille_frag = (shaders_dir / "grisaille.frag").read_text(encoding="utf-8")
         self._grisaille_prog = ctx.program(vertex_shader=grisaille_vert, fragment_shader=grisaille_frag)
 
-        skybox_vert = (shaders_dir / "skybox.vert").read_text(encoding="utf-8")
-        skybox_frag = (shaders_dir / "skybox.frag").read_text(encoding="utf-8")
-        self._skybox_prog = ctx.program(vertex_shader=skybox_vert, fragment_shader=skybox_frag)
-
-        glow_vert = (shaders_dir / "glow.vert").read_text(encoding="utf-8")
-        glow_frag = (shaders_dir / "glow.frag").read_text(encoding="utf-8")
-        self._glow_prog = ctx.program(vertex_shader=glow_vert, fragment_shader=glow_frag)
-
         billboard_vert = (shaders_dir / "billboard.vert").read_text(encoding="utf-8")
         billboard_frag = (shaders_dir / "billboard.frag").read_text(encoding="utf-8")
         self._billboard_prog = ctx.program(vertex_shader=billboard_vert, fragment_shader=billboard_frag)
@@ -766,16 +538,8 @@ class Renderer3D:
         line_frag = (shaders_dir / "debug_line.frag").read_text(encoding="utf-8")
         self._line_prog = ctx.program(vertex_shader=line_vert, fragment_shader=line_frag)
 
-        # Fallback 1x1 textures so every sampler unit always holds a valid texture binding.
+        # Fallback 1x1 white texture so every sampler unit always holds a valid texture binding.
         self._white_tex = ctx.texture((1, 1), 4, bytes((255, 255, 255, 255)))
-        self._flat_normal_tex = ctx.texture((1, 1), 4, bytes((128, 128, 255, 255)))
-
-        # Skybox unit cube VBO/VAO + per-level cubemap texture cache.
-        sky_verts = build_skybox_cube_vertices()
-        self._skybox_vbo = ctx.buffer(sky_verts.tobytes())
-        self._skybox_vao = ctx.vertex_array(self._skybox_prog, [(self._skybox_vbo, "3f", "in_position")])
-        self._skybox_level_id: str | None = None
-        self._skybox_tex: moderngl.TextureCube | None = None
 
         # Highlight ring billboard quad VBO/VAO + UI/highlight_ring.png texture.
         bb_verts = build_billboard_quad_vertices()
@@ -806,13 +570,10 @@ class Renderer3D:
         aspect_ratio: float,
         *,
         elapsed_time: float = 0.0,
-        normal_mapping: bool = True,
-        skybox_enabled: bool = True,
-        fog_enabled: bool = True,
         debug_overlay: DebugOverlayFlags | None = None,
         selected_object_name: str | None = None,
     ) -> RenderStats:
-        """Render the current `LevelScene` state and optional `F1` debug wireframe overlay."""
+        """Render the current `LevelScene` state, highlight rings, and optional `F1` debug overlay."""
         import moderngl
 
         ctx = self._ctx
@@ -832,13 +593,7 @@ class Renderer3D:
         view = glm.lookAt(cam.position, target, glm.vec3(0.0, 1.0, 0.0))
         proj = glm.perspective(glm.radians(cam.fov_deg), max(aspect_ratio, 1e-4), cam.near, cam.far)
 
-        preset = get_level_lighting_preset(scene.level_id)
-        fog_preset = get_level_fog_preset(scene.level_id)
-        num_lights, light_pos_radius, light_color_intensity = pack_scene_lights(scene.lights, cam.position)
-        stats.active_lights = num_lights
-
         level_sat = max(0.0, min(1.0, float(scene.level_saturation)))
-        dark_fog = max(0.0, min(1.0, float(scene.darkness_fog_density)))
 
         prog = self._grisaille_prog
         prog["u_view"].write(view.to_bytes())
@@ -846,23 +601,7 @@ class Renderer3D:
         prog["u_camera_pos"].write(cam.position.to_bytes())
         prog["u_base_color_tex"].value = 0
         prog["u_emissive_tex"].value = 1
-        prog["u_normal_tex"].value = 2
-        prog["u_normal_mapping_enabled"].value = 1 if normal_mapping else 0
         prog["u_level_saturation"].value = level_sat
-
-        prog["u_ambient_sky"].value = preset.ambient_sky
-        prog["u_ambient_ground"].value = preset.ambient_ground
-        prog["u_dir_light_dir"].value = preset.dir_light_dir
-        prog["u_dir_light_color"].value = preset.dir_light_color
-        prog["u_num_lights"].value = num_lights
-        prog["u_light_pos_radius"].write(light_pos_radius.tobytes())
-        prog["u_light_color_intensity"].write(light_color_intensity.tobytes())
-
-        prog["u_fog_color"].value = fog_preset.color_srgb
-        prog["u_fog_start"].value = fog_preset.start
-        prog["u_fog_end"].value = fog_preset.end
-        prog["u_fog_max_opacity"].value = fog_preset.max_opacity if fog_enabled else 0.0
-        prog["u_darkness_fog_density"].value = dark_fog
 
         cull_enabled = False
         ctx.disable(moderngl.CULL_FACE)
@@ -892,9 +631,7 @@ class Renderer3D:
             prog["u_uv_offset"].value = shading.uv_offset
             prog["u_base_color_factor"].value = cpu_mat.base_color_factor
             prog["u_emissive_color"].value = cpu_mat.effective_emissive
-            prog["u_roughness"].value = cpu_mat.roughness_factor
             prog["u_alpha_cutoff"].value = cpu_mat.alpha_cutoff if cpu_mat.alpha_mode == "MASK" else -1.0
-            prog["u_normal_scale"].value = cpu_mat.normal_scale
 
             prog["u_object_state"].value = shading.object_state
             prog["u_paint_color"].value = shading.paint_color
@@ -916,13 +653,6 @@ class Renderer3D:
             else:
                 self._white_tex.use(location=1)
                 prog["u_has_emissive_tex"].value = 0
-
-            if mat.normal_tex is not None:
-                mat.normal_tex.use(location=2)
-                prog["u_has_normal_tex"].value = 1
-            else:
-                self._flat_normal_tex.use(location=2)
-                prog["u_has_normal_tex"].value = 0
 
             vao = prim.get_vao(ctx, prog)
             vao.render(moderngl.TRIANGLES)
@@ -1003,12 +733,6 @@ class Renderer3D:
             stats.visible_objects += 1
             submit_character_mesh(gpu_mesh, model, char.transform.position)
 
-        # --- Pass 1c: Cubemap skybox (GL_LEQUAL at depth=1.0, after opaque & before BLEND) ---
-        if skybox_enabled and self._render_skybox(scene.level_id, view, proj, level_sat, dark_fog):
-            stats.draw_calls += 1
-            stats.triangles += 12
-            cull_enabled = False
-
         # --- Pass 2: Transparent (BLEND) primitives sorted back-to-front ---
         if transparent_queue:
             transparent_queue.sort(key=lambda item: item[0], reverse=True)
@@ -1021,30 +745,8 @@ class Renderer3D:
             ctx.depth_mask = True
             ctx.disable(moderngl.BLEND)
 
-        # --- Pass 2b: Inverted-hull *_glow outlines around active colour sources ---
-        glow_calls, glow_tris = self._render_glow_pass(
-            scene,
-            resources,
-            view,
-            proj,
-            elapsed_time,
-            fog_preset,
-            fog_enabled=fog_enabled,
-            dark_fog=dark_fog,
-        )
-        stats.glow_draws = glow_calls
-        stats.draw_calls += glow_calls
-        stats.triangles += glow_tris
-
-        # --- Pass 2c: Camera-facing UI/highlight_ring.png billboards for targeted objects ---
-        bb_calls = self._render_highlight_billboards(
-            scene,
-            resources,
-            view,
-            proj,
-            elapsed_time,
-            dark_fog,
-        )
+        # --- Pass 2b: Camera-facing UI/highlight_ring.png billboards for targeted objects ---
+        bb_calls = self._render_highlight_billboards(scene, resources, view, proj, elapsed_time)
         stats.billboard_draws = bb_calls
         stats.draw_calls += bb_calls
         stats.triangles += bb_calls * 2
@@ -1067,20 +769,14 @@ class Renderer3D:
 
     def release(self) -> None:
         self._release_debug_buffers()
-        self._release_skybox_texture()
         self._highlight_tex.release()
         self._billboard_vao.release()
         self._billboard_vbo.release()
-        self._skybox_vao.release()
-        self._skybox_vbo.release()
         self._sel_vao.release()
         self._sel_vbo.release()
-        self._flat_normal_tex.release()
         self._white_tex.release()
         self._line_prog.release()
         self._billboard_prog.release()
-        self._glow_prog.release()
-        self._skybox_prog.release()
         self._grisaille_prog.release()
 
     # --- Internal helpers ---
@@ -1100,88 +796,6 @@ class Renderer3D:
         tex.repeat_y = False
         return tex
 
-    def _render_glow_pass(
-        self,
-        scene: LevelScene,
-        resources: GPUResources,
-        view: glm.mat4,
-        proj: glm.mat4,
-        elapsed_time: float,
-        fog_preset: LevelFogPreset,
-        *,
-        fog_enabled: bool,
-        dark_fog: float,
-    ) -> tuple[int, int]:
-        import moderngl
-
-        glow_targets = [obj for obj in scene.objects.values() if obj.visible and obj.glow_visible]
-        if not glow_targets:
-            return (0, 0)
-
-        ctx = self._ctx
-        prog = self._glow_prog
-        ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE | moderngl.BLEND)
-        ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
-        ctx.depth_mask = False
-        ctx.front_face = "ccw"
-
-        prog["u_view"].write(view.to_bytes())
-        prog["u_proj"].write(proj.to_bytes())
-        prog["u_camera_pos"].write(scene.camera.position.to_bytes())
-        prog["u_time"].value = float(elapsed_time)
-        prog["u_fog_start"].value = fog_preset.start
-        prog["u_fog_end"].value = fog_preset.end
-        prog["u_fog_max_opacity"].value = fog_preset.max_opacity if fog_enabled else 0.0
-        prog["u_darkness_fog_density"].value = dark_fog
-
-        draw_calls = 0
-        triangles = 0
-        current_cull = ""
-
-        for obj in glow_targets:
-            owner_model = self._resolve_object_model_matrix(obj, scene, resources)
-            glow_ref = resources.glow_meshes.get(obj.name)
-
-            if glow_ref is not None:
-                # Authored *_glow shells in Blender already have flipped inward winding & expansion,
-                # so back-face culling hides the front shell and reveals only the outer rim.
-                gpu_mesh: GPUMesh | None = resources.meshes[glow_ref.mesh_index]
-                glow_model = owner_model * glow_ref.local_transform.matrix()
-                want_cull = "back"
-                extrude = 0.0
-            else:
-                # Fallback for thin colour sources without an authored *_glow shell:
-                # extrude outward along vertex normals and apply front-face culling.
-                gpu_mesh = self._resolve_object_mesh(obj, resources)
-                glow_model = owner_model
-                want_cull = "front"
-                extrude = 0.025
-
-            if gpu_mesh is None or not gpu_mesh.primitives:
-                continue
-
-            if want_cull != current_cull:
-                ctx.cull_face = want_cull
-                current_cull = want_cull
-
-            pos = obj.transform.position
-            phase = float((pos.x * 0.73 + pos.z * 1.19) % (2.0 * math.pi))
-            prog["u_model"].write(glow_model.to_bytes())
-            prog["u_extrude"].value = extrude
-            prog["u_glow_color"].value = compute_glow_color_srgb(obj)
-            prog["u_pulse_phase"].value = phase
-
-            for prim in gpu_mesh.primitives:
-                vao = prim.get_vao(ctx, prog)
-                vao.render(moderngl.TRIANGLES)
-                draw_calls += 1
-                triangles += prim.index_count // 3
-
-        ctx.cull_face = "back"
-        ctx.depth_mask = True
-        ctx.disable(moderngl.BLEND)
-        return (draw_calls, triangles)
-
     def _render_highlight_billboards(
         self,
         scene: LevelScene,
@@ -1189,7 +803,6 @@ class Renderer3D:
         view: glm.mat4,
         proj: glm.mat4,
         elapsed_time: float,
-        dark_fog: float,
     ) -> int:
         import moderngl
 
@@ -1221,8 +834,6 @@ class Renderer3D:
         prog["u_billboard_tex"].value = 0
         prog["u_view"].write(view.to_bytes())
         prog["u_proj"].write(proj.to_bytes())
-        prog["u_camera_pos"].write(cam_pos.to_bytes())
-        prog["u_darkness_fog_density"].value = dark_fog
 
         pulse_wave = math.sin(elapsed_time * 3.2)
         size_scale = 1.0 + 0.07 * pulse_wave
@@ -1240,63 +851,6 @@ class Renderer3D:
         ctx.depth_mask = True
         ctx.disable(moderngl.BLEND)
         return len(entries)
-
-    def _release_skybox_texture(self) -> None:
-        if self._skybox_tex is not None:
-            self._skybox_tex.release()
-            self._skybox_tex = None
-        self._skybox_level_id = None
-
-    def _ensure_skybox_texture(self, level_id: str) -> moderngl.TextureCube | None:
-        normalized = level_id.upper()
-        if normalized == self._skybox_level_id:
-            return self._skybox_tex
-
-        import moderngl
-
-        self._release_skybox_texture()
-        self._skybox_level_id = normalized
-        loaded = load_skybox_cubemap_cpu(normalized)
-        if loaded is None:
-            return None
-
-        face_size, raw_rgb = loaded
-        cube = self._ctx.texture_cube((face_size, face_size), 3, raw_rgb)
-        cube.filter = (moderngl.LINEAR, moderngl.LINEAR)
-        self._skybox_tex = cube
-        return cube
-
-    def _render_skybox(
-        self,
-        level_id: str,
-        view: glm.mat4,
-        proj: glm.mat4,
-        level_sat: float,
-        dark_fog: float,
-    ) -> bool:
-        import moderngl
-
-        cube = self._ensure_skybox_texture(level_id)
-        if cube is None:
-            return False
-
-        ctx = self._ctx
-        ctx.depth_func = "<="
-        ctx.depth_mask = False
-        ctx.disable(moderngl.CULL_FACE)
-        ctx.disable(moderngl.BLEND)
-
-        cube.use(location=0)
-        self._skybox_prog["u_skybox"].value = 0
-        self._skybox_prog["u_view"].write(view.to_bytes())
-        self._skybox_prog["u_proj"].write(proj.to_bytes())
-        self._skybox_prog["u_level_saturation"].value = level_sat
-        self._skybox_prog["u_darkness_fog_density"].value = dark_fog
-        self._skybox_vao.render(moderngl.TRIANGLES)
-
-        ctx.depth_func = "<"
-        ctx.depth_mask = True
-        return True
 
     @staticmethod
     def _resolve_object_mesh(obj: WorldObject, resources: GPUResources) -> GPUMesh | None:

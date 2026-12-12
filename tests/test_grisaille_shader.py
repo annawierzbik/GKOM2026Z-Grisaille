@@ -1,28 +1,23 @@
-"""Unit and headless GPU tests for Phase 3.1 Grisaille shader (lighting, normal map, states, UV anim)."""
+"""Unit and headless GPU tests for foundation Grisaille shader (states, saturation, UV anim)."""
 
 from __future__ import annotations
 
 import subprocess
 import sys
 
-import numpy as np
 import pytest
-from pyglm import glm
 
-from src.core.scene import LightObject, WorldObject
+from src.core.scene import WorldObject
 from src.core.types import Color, ObjectState
 from src.render.glb_loader import LEVEL_GLB_PATHS, load_glb_cpu
 from src.render.renderer3d import (
-    MAX_LIGHTS,
     color_to_linear_rgb,
     compute_paint_emissive,
     compute_uv_offset,
     get_accepted_colors,
-    get_level_lighting_preset,
     get_paint_mode,
     is_color_interactive_object,
     object_state_to_int,
-    pack_scene_lights,
     should_apply_paint_tint,
     should_preserve_grey_color,
 )
@@ -51,26 +46,7 @@ class TestPureCPUGrisailleHelpers:
         # Empty extras -> no offset
         assert compute_uv_offset({}, 42.0) == (0.0, 0.0)
 
-    def test_pack_scene_lights_filters_and_prioritizes(self) -> None:
-        cam = glm.vec3(0.0, 0.0, 0.0)
-        lights: dict[str, LightObject] = {
-            "disabled": LightObject("disabled", glm.vec3(1.0, 0.0, 0.0), glm.vec3(1.0), 1.0, 10.0, enabled=False),
-            "zero_i": LightObject("zero_i", glm.vec3(1.0, 0.0, 0.0), glm.vec3(1.0), 0.0, 10.0, enabled=True),
-            "far_local": LightObject("far_local", glm.vec3(30.0, 0.0, 0.0), glm.vec3(1.0, 0.5, 0.0), 1.0, 12.0),
-            "near_local": LightObject("near_local", glm.vec3(2.0, 1.0, 0.0), glm.vec3(1.0, 0.9, 0.4), 1.2, 14.0),
-            "global_moon": LightObject("global_moon", glm.vec3(80.0, 30.0, -80.0), glm.vec3(0.9, 0.9, 0.7), 1.25, 140.0),
-        }
-
-        # With cap = 2, global moon (radius >= 50) + nearest local must win over far_local.
-        count, pos_r, col_i = pack_scene_lights(lights, cam, max_lights=2)
-        assert count == 2
-        assert pos_r.shape == (2, 4) and pos_r.dtype == np.float32
-        assert col_i.shape == (2, 4) and col_i.dtype == np.float32
-        assert pos_r[0, 3] == pytest.approx(140.0)  # global moon first
-        assert pos_r[1, 0] == pytest.approx(2.0)  # near_local second
-        assert col_i[1, 3] == pytest.approx(1.2)
-
-    def test_state_color_and_preset_mappings(self) -> None:
+    def test_state_and_color_mappings(self) -> None:
         assert object_state_to_int(ObjectState.SKETCH) == 0
         assert object_state_to_int(ObjectState.GREY) == 1
         assert object_state_to_int(ObjectState.PAINTED) == 2
@@ -78,11 +54,6 @@ class TestPureCPUGrisailleHelpers:
         for c in Color:
             r, g, b = color_to_linear_rgb(c)
             assert 0.0 <= r <= 1.0 and 0.0 <= g <= 1.0 and 0.0 <= b <= 1.0
-
-        for lid in ("L1", "L2", "L3", "F", "UNKNOWN"):
-            preset = get_level_lighting_preset(lid)
-            assert len(preset.ambient_sky) == 3
-            assert len(preset.dir_light_color) == 3
 
     def test_paint_mode_accepts_and_preserve_rules_on_real_levels(self) -> None:
         l1 = load_glb_cpu(LEVEL_GLB_PATHS["L1"], decode_images=False)
@@ -115,7 +86,7 @@ class TestPureCPUGrisailleHelpers:
         assert is_color_interactive_object(apple) is True
         assert should_apply_paint_tint(apple) is False
 
-        # L2 empty channel: now explicitly marked paintable + paint_mode='reveal' on the node.
+        # L2 empty channel: explicitly marked paintable + paint_mode='reveal' on the node.
         ch = l2.scene.objects["L2_channel_A_P1"]
         assert is_color_interactive_object(ch) is True
         assert get_paint_mode(ch) == "reveal"
@@ -161,18 +132,10 @@ class TestPureCPUGrisailleHelpers:
         dummy = WorldObject(name="DECOR_rock", state=ObjectState.GREY, painted_color=Color.BLUE)
         assert should_apply_paint_tint(dummy) is False
 
-    def test_l2_fits_all_17_lights_within_shader_limit(self) -> None:
-        l2 = load_glb_cpu(LEVEL_GLB_PATHS["L2"], decode_images=False)
-        for light in l2.scene.lights.values():
-            light.enabled = True
-        count, _, _ = pack_scene_lights(l2.scene.lights, glm.vec3(25.0, 10.0, -35.0))
-        assert count == len(l2.scene.lights) == 17
-        assert count <= MAX_LIGHTS
-
 
 class TestGrisailleShaderGPU:
     def test_grisaille_shader_features_headless_gpu(self) -> None:
-        """Compile grisaille.* and verify saturation, lights, states/tinting, normal map, and UV anim."""
+        """Compile grisaille.* and verify saturation, states/tinting, and UV anim."""
         script = """
 import numpy as np
 from pyglm import glm
@@ -193,8 +156,6 @@ def mean_saturation(rgb_u8: np.ndarray) -> float:
 
 def capture_rgb(win: Window) -> np.ndarray:
     arr = np.asarray(win.capture_framebuffer())
-    # ModernGL's default framebuffer.read() sets GL_INVALID_OPERATION on glReadBuffer(COLOR_ATTACHMENT0);
-    # drain it so subsequent render() calls are asserted cleanly against GL_NO_ERROR.
     _ = win.ctx.error
     return arr
 
@@ -213,9 +174,8 @@ try:
 
         # 1. level_saturation 0.0 -> 1.0 must measurably increase world color saturation.
         scene.level_saturation = 0.0
-        st0 = renderer.render(scene, res, win.aspect_ratio, elapsed_time=0.0)
+        renderer.render(scene, res, win.aspect_ratio, elapsed_time=0.0)
         assert_no_gl_error(win)
-        assert st0.active_lights == 2  # LIGHT_moonlit_ambient + LIGHT_lantern_porch
         img_sat0 = capture_rgb(win)
 
         scene.level_saturation = 1.0
@@ -228,27 +188,7 @@ try:
         )
         scene.level_saturation = 0.0
 
-        # 2. Dynamic LevelScene.lights (ALL_ON vs ALL_OFF) must measurably change brightness.
-        for l in scene.lights.values():
-            l.enabled = True
-        st_on = renderer.render(scene, res, win.aspect_ratio)
-        assert_no_gl_error(win)
-        assert st_on.active_lights == 4
-        img_lit = capture_rgb(win).astype(np.float32)
-
-        for l in scene.lights.values():
-            l.enabled = False
-        st_off = renderer.render(scene, res, win.aspect_ratio)
-        assert_no_gl_error(win)
-        assert st_off.active_lights == 0
-        img_dark = capture_rgb(win).astype(np.float32)
-        assert img_lit.mean() > img_dark.mean() + 8.0, (img_lit.mean(), img_dark.mean())
-
-        # Restore default lights
-        for k, l in scene.lights.items():
-            l.enabled = k in ("LIGHT_moonlit_ambient", "LIGHT_lantern_porch")
-
-        # 3. SKETCH vs GREY vs PAINTED (RED) on L1_flowerbed_flower_3.
+        # 2. SKETCH vs GREY vs PAINTED (RED) on L1_flowerbed_flower_3.
         flower = scene.objects["L1_flowerbed_flower_3"]
         f_center = (flower.aabb.min_pt + flower.aabb.max_pt) * 0.5
         cam.position = f_center + glm.vec3(0.0, 0.35, 1.4)
@@ -272,7 +212,6 @@ try:
         assert_no_gl_error(win)
         img_red = capture_rgb(win).astype(np.float32)
 
-        # Center patch covering the flower must clearly distinguish SKETCH, GREY, and PAINTED (RED).
         patch_sketch = img_sketch[45:135, 110:210]
         patch_grey = img_grey[45:135, 110:210]
         patch_red = img_red[45:135, 110:210]
@@ -286,22 +225,7 @@ try:
         )
         assert red_shift > 40.0, f"Expected strong red tint shift on flower pixels, got {red_shift}"
 
-        # 4. Normal mapping ON vs OFF on L1_brick_wall_01 (uses T_UnevenBrick_Normal).
-        wall = scene.objects["L1_brick_wall_01"]
-        w_center = (wall.aabb.min_pt + wall.aabb.max_pt) * 0.5
-        scene.camera.position = w_center + glm.vec3(0.0, 0.4, 3.2)
-        scene.camera.target = w_center
-        scene.lights["LIGHT_sun"].enabled = True
-
-        renderer.render(scene, res, win.aspect_ratio, normal_mapping=True)
-        assert_no_gl_error(win)
-        img_nm_on = capture_rgb(win).astype(np.float32)
-        renderer.render(scene, res, win.aspect_ratio, normal_mapping=False)
-        assert_no_gl_error(win)
-        img_nm_off = capture_rgb(win).astype(np.float32)
-        assert np.abs(img_nm_on - img_nm_off).mean() > 0.5, "Normal mapping produced no visible relief"
-
-        # 5. UV frame animation on L1_window_lady and UV scroll on L1_water.
+        # 3. UV frame animation on L1_window_lady and UV scroll on L1_water.
         win_lady = scene.objects["L1_window_lady"]
         wl_c = (win_lady.aabb.min_pt + win_lady.aabb.max_pt) * 0.5
         scene.camera.position = wl_c + glm.vec3(2.2, 0.0, 2.2)

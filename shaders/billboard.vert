@@ -14,7 +14,6 @@ uniform float u_size;
 uniform float u_rotation;
 
 out vec2 v_uv;
-out vec3 v_world_pos;
 
 void main() {
     vec3 cam_right = vec3(u_view[0][0], u_view[1][0], u_view[2][0]);
@@ -28,7 +27,6 @@ void main() {
     ) * u_size;
 
     vec3 world_pos = u_billboard_center + cam_right * rotated.x + cam_up * rotated.y;
-    v_world_pos = world_pos;
     v_uv = in_uv;
     gl_Position = u_proj * u_view * vec4(world_pos, 1.0);
 }
