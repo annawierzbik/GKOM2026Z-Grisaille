@@ -21,9 +21,10 @@ import numpy as np
 from pyglm import glm
 
 from src.core.input_state import InputState
-from src.core.scene import CameraState, LevelScene, WorldObject
+from src.core.scene import CameraState, CharacterState, LevelScene, WorldObject
 from src.core.types import Color, ObjectState, Transform
 from src.core.ui_interface import VIRTUAL_HEIGHT, VIRTUAL_WIDTH, UI2DRenderer
+from src.render.animator import CHARACTER_GLB_PATHS, CharacterRigGPU, load_character_glb
 from src.render.glb_loader import LEVEL_GLB_PATHS, GPUResources, load_level_glb
 from src.render.renderer3d import DebugOverlayFlags, Renderer3D, RenderStats
 from src.render.ui_renderer import UI_DIR, UIRenderer, UIRenderStats
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     import moderngl
 
 # Standard GLFW integer key / mouse-button codes (kept here so CPU tests need no GLFW import).
+KEY_SPACE = 32
 KEY_MINUS = 45
 KEY_0 = 48
 KEY_1 = 49
@@ -52,6 +54,8 @@ KEY_R = 82
 KEY_S = 83
 KEY_W = 87
 KEY_X = 88
+KEY_LEFT_BRACKET = 91
+KEY_RIGHT_BRACKET = 93
 KEY_ESCAPE = 256
 KEY_TAB = 258
 KEY_F1 = 290
@@ -1093,6 +1097,29 @@ class SandboxApp:
         self.resources: GPUResources | None = None
         self.scene: LevelScene = build_calibration_scene()
 
+        # Load Lucienne's skeletal rig once so level switches (1-4) reuse her GPU buffers.
+        self._character_rigs: dict[str, CharacterRigGPU] = {}
+        lucienne_path = CHARACTER_GLB_PATHS["lucienne"]
+        if lucienne_path.is_file():
+            t0 = time.perf_counter()
+            rig = load_character_glb(self.window.ctx, lucienne_path, name="lucienne")
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self._character_rigs["lucienne"] = rig
+            print(
+                f"[Character] Loaded lucienne in {dt_ms:.0f} ms | "
+                f"joints={rig.skeleton.joint_count}, clips={len(rig.skeleton.clip_names)} "
+                f"({', '.join(rig.skeleton.clip_names)})"
+            )
+        self._lucienne_clips: tuple[str, ...] = (
+            self._character_rigs["lucienne"].skeleton.clip_names
+            if "lucienne" in self._character_rigs
+            else ()
+        )
+        self._lucienne_clip_index: int = (
+            self._lucienne_clips.index("idle") if "idle" in self._lucienne_clips else 0
+        )
+        self._anim_paused: bool = False
+
         self._spawn_pose: tuple[glm.vec3, float, float] = (
             glm.vec3(self.free_cam.position),
             self.free_cam.yaw_deg,
@@ -1141,6 +1168,7 @@ class SandboxApp:
             )
             self._selectable_names = interactive if interactive else sorted(self.scene.objects.keys())
             self._selected_index = 0 if self._selectable_names else -1
+            self._spawn_lucienne_in_scene()
             print(
                 f"[Level] Loaded {normalized} in {dt_ms:.0f} ms | "
                 f"objects={len(self.scene.objects)}, colliders={len(self.scene.colliders)}, "
@@ -1173,6 +1201,7 @@ class SandboxApp:
                     self.resources,
                     self.window.aspect_ratio,
                     elapsed_time=self._elapsed_time,
+                    character_rigs=self._character_rigs,
                     debug_overlay=self.debug_overlay,
                     selected_object_name=self.selected_object_name,
                 )
@@ -1222,6 +1251,9 @@ class SandboxApp:
         if self.resources is not None:
             self.resources.release()
             self.resources = None
+        for rig in self._character_rigs.values():
+            rig.release()
+        self._character_rigs.clear()
         self._ui_renderer.release()
         self._renderer3d.release()
         self._cal_renderer.release()
@@ -1298,6 +1330,15 @@ class SandboxApp:
                 obj.highlighted = not obj.highlighted
                 self._print_selected_object()
 
+        if KEY_LEFT_BRACKET in inp.keys_pressed:
+            self._cycle_lucienne_clip(-1)
+        elif KEY_RIGHT_BRACKET in inp.keys_pressed:
+            self._cycle_lucienne_clip(1)
+
+        if KEY_SPACE in inp.keys_pressed and "lucienne" in self.scene.characters:
+            self._anim_paused = not self._anim_paused
+            self._print_lucienne_animation()
+
         if KEY_M in inp.keys_pressed:
             self._persistent_cursor_lock = not self._persistent_cursor_lock
 
@@ -1329,6 +1370,67 @@ class SandboxApp:
             angle = self._elapsed_time * 0.6
             center.transform.rotation = glm.angleAxis(angle, glm.vec3(0.0, 1.0, 0.0))
 
+        # Advance Lucienne's skeletal animation playback unless paused with Space.
+        lucienne = self.scene.characters.get("lucienne")
+        rig = self._character_rigs.get("lucienne")
+        if lucienne is not None and rig is not None and not self._anim_paused:
+            lucienne.animation_time += dt
+            duration = rig.skeleton.get_clip_duration(lucienne.animation)
+            if duration > 1e-6:
+                if lucienne.animation_loop:
+                    lucienne.animation_time = math.fmod(lucienne.animation_time, duration)
+                else:
+                    lucienne.animation_time = min(lucienne.animation_time, duration)
+
+    def _spawn_lucienne_in_scene(self) -> None:
+        if "lucienne" not in self._character_rigs:
+            return
+        spawn = self.scene.markers.get("SPAWN")
+        if spawn is not None:
+            tf = Transform(
+                position=glm.vec3(spawn.position),
+                rotation=glm.quat(spawn.rotation),
+                scale=glm.vec3(spawn.scale),
+            )
+        else:
+            tf = Transform()
+        clip_name = (
+            self._lucienne_clips[self._lucienne_clip_index]
+            if self._lucienne_clips
+            else self._character_rigs["lucienne"].default_animation
+        )
+        self.scene.characters["lucienne"] = CharacterState(
+            name="lucienne",
+            transform=tf,
+            visible=True,
+            animation=clip_name,
+            animation_time=0.0,
+            animation_loop=True,
+        )
+
+    def _cycle_lucienne_clip(self, step: int) -> None:
+        if not self._lucienne_clips:
+            return
+        lucienne = self.scene.characters.get("lucienne")
+        if lucienne is None:
+            return
+        self._lucienne_clip_index = (self._lucienne_clip_index + step) % len(self._lucienne_clips)
+        lucienne.animation = self._lucienne_clips[self._lucienne_clip_index]
+        lucienne.animation_time = 0.0
+        self._print_lucienne_animation()
+
+    def _print_lucienne_animation(self) -> None:
+        lucienne = self.scene.characters.get("lucienne")
+        rig = self._character_rigs.get("lucienne")
+        if lucienne is None or rig is None:
+            return
+        dur = rig.skeleton.get_clip_duration(lucienne.animation)
+        status = "PAUSED" if self._anim_paused else "PLAY"
+        print(
+            f"[Anim] lucienne -> {lucienne.animation} "
+            f"({self._lucienne_clip_index + 1}/{len(self._lucienne_clips)}, {dur:.2f}s) [{status}]"
+        )
+
     def _print_selected_object(self) -> None:
         name = self.selected_object_name
         if not name or name not in self.scene.objects:
@@ -1355,21 +1457,28 @@ class SandboxApp:
         dbg_label = "F1:ON" if self.debug_overlay.enabled else "F1:OFF"
         ui_label = f"F2:{self.mock_ui.mode.upper()}"
         sel_label = self.selected_object_name or "-"
+        lucienne = self.scene.characters.get("lucienne")
+        if lucienne is not None:
+            anim_label = f"{lucienne.animation}[P]" if self._anim_paused else lucienne.animation
+        else:
+            anim_label = "-"
         self.window.set_title(
             f"Grisaille Sandbox [{self.scene.level_id}] | "
             f"{self.window.fps:5.1f} FPS | "
             f"DC:{self._last_stats.draw_calls}+{self._last_ui_stats.draw_calls} | "
+            f"Anim:{anim_label} | "
             f"Sat:{self.scene.level_saturation:.2f} {dbg_label} {ui_label} | "
             f"Sel:{sel_label} | Cam({pos.x:+.1f},{pos.y:+.1f},{pos.z:+.1f}) | {lock_label}"
         )
 
     @staticmethod
     def _print_controls() -> None:
-        print("Grisaille Sandbox (Foundation — Grisaille states, highlight ring, 2D UIRenderer)")
+        print("Grisaille Sandbox (Foundation — Grisaille states, highlight ring, Lucienne skinning, 2D UI)")
         print("  1 / 2 / 3 / 4      : Load level L1 / L2 / L3 / F")
         print("  0                  : Load Phase 1 calibration scene")
         print("  Tab / Shift+Tab    : Cycle selected interactive object (F to focus camera)")
         print("  C / X / H          : Cycle state / painted color / toggle highlight ring")
+        print("  [ / ] / Space      : Cycle / pause Lucienne skeletal animation clip")
         print("  - / = (hold)       : Sweep global level_saturation (0.0 grisaille -> 1.0 closure)")
         print("  F1                 : Toggle debug wireframe (COL_*, TRIGGER_*, LIGHT_*, markers)")
         print("  F2                 : Cycle 2D UI test overlay (OFF -> HUD -> NOTE & Fonts)")
