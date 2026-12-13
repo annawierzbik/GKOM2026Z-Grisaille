@@ -16,6 +16,7 @@ GRAVITY = 18.0
 STEP_HEIGHT = 0.45
 MAX_DROP = 0.6  # a deeper drop counts as a ledge, and the player refuses to walk off it
 MIN_GROUND_NORMAL_Y = 0.5  # steeper than 60 degrees is not walkable
+_STEP_OVER = (0.1, 0.2, 0.25)  # stays below the body radius, so it can't cross a wall
 _CELL = 2.0
 _CONTACT_SLOP = 1e-4
 
@@ -235,10 +236,25 @@ class CharacterBody:
             if not self.grounded:
                 self.position = moved
                 return
-            ground = world.ground_height(moved.x, moved.z, self.position.y + STEP_HEIGHT)
-            if ground is not None and ground >= self.position.y - MAX_DROP:
-                self.position = glm.vec3(moved.x, ground, moved.z)
+            if self._stand_at(world, moved) or self._step_over(world, glm.vec2(mx, mz)):
                 return
+
+    def _stand_at(self, world: CollisionWorld, pos: glm.vec3) -> bool:
+        ground = world.ground_height(pos.x, pos.z, self.position.y + STEP_HEIGHT)
+        if ground is None or ground < self.position.y - MAX_DROP:
+            return False
+        self.position = glm.vec3(pos.x, ground, pos.z)
+        return True
+
+    def _step_over(self, world: CollisionWorld, direction: glm.vec2) -> bool:
+        """Cross a strip of ground that is too steep to stand on but thinner than the body."""
+        direction = glm.normalize(direction)
+        for reach in _STEP_OVER:
+            offset = direction * reach
+            moved = self._push_out(world, self.position + glm.vec3(offset.x, 0.0, offset.y))
+            if moved is not None and self._stand_at(world, moved):
+                return True
+        return False
 
     def _push_out(self, world: CollisionWorld, pos: glm.vec3) -> glm.vec3 | None:
         """Resolve wall overlaps horizontally; None when the spot is too tight to fit."""

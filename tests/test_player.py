@@ -104,6 +104,16 @@ def test_ledge_stops_the_player_until_a_pad_bridges_it() -> None:
     assert body.position.x > 11.0 and body.grounded
 
 
+@pytest.mark.parametrize(("gap", "crossed"), [(0.2, True), (0.5, False)])
+def test_thin_gap_in_the_ground_is_stepped_over(gap: float, crossed: bool) -> None:
+    scene = flat_scene()
+    scene.ground["more"] = box_collider("more", glm.vec3(10 + gap, -1, -10), glm.vec3(14, 0, 10))
+    world = CollisionWorld(scene)
+    body = settled(world, glm.vec3(9, 0, 0))
+    walk(body, world, 2.2, 0.0, 1.5)
+    assert (body.position.x > 11.0) is crossed and body.grounded
+
+
 def test_disabled_collider_lets_the_player_pass() -> None:
     wall = box_collider("COL_darkness", glm.vec3(-9, 0, -3), glm.vec3(9, 3, -2.8))
     world = CollisionWorld(flat_scene(wall))

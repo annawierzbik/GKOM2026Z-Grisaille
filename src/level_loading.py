@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 # Supports that move or need a flat deck (bridges, lift, raft, lilies) are handled by gameplay.
 GROUND_MESH_NAMES: dict[str, tuple[str, ...]] = {
     "L1": ("L1_ground_down", "L1_ground_bank", "L1_platform", "L1_terrain_stream"),
-    "L2": ("L2_island_A", "L2_field_B", "L2_edge_C2", "L2_plateau_D"),
+    "L2": ("L2_island_A", "L2_field_B", "L2_edge_C2", "L2_plateau_D", "L2_rock_crack"),
     "L3": ("L3_terrain", "L3_pier", "L3_jetty"),
     "F": ("F_terrain_village", "F_plateau", "F_hill"),
 }

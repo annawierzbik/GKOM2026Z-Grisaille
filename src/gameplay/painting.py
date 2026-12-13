@@ -44,6 +44,8 @@ class PaintSystem:
         self._scene = scene
         self._palette = palette
         self.pigments: dict[str, Pigment] = {}  # pigment currently on each painted object
+        # Objects that take several coats (L3 ponds): the pigments below the visible one.
+        self._under: dict[str, list[Pigment]] = {}
         self._source_colors: dict[str, Color] = {}
         self._primary: dict[str, str] = {}  # linked object -> the one that holds the pigment
         self._glowing = {name for name, obj in scene.objects.items() if obj.glow_visible}
@@ -58,12 +60,23 @@ class PaintSystem:
         """Make several objects share one pigment, like the two halves of a footbridge."""
         self._primary.update(dict.fromkeys(others, primary))
 
+    def allow_coats(self, name: str) -> None:
+        """Let an object be painted again and again; the pipette takes the coats off in turn."""
+        self._under[name] = []
+
+    def coats(self, name: str) -> list[Pigment]:
+        """Every pigment on an object, the visible one last."""
+        top = self.pigments.get(name)
+        return [*self._under.get(name, ()), *([top] if top else [])]
+
     def is_source(self, name: str) -> bool:
         return self._primary.get(name, name) in self.pigments
 
     def is_paintable(self, name: str) -> bool:
         obj = self._scene.objects.get(name)
-        return obj is not None and bool(obj.extras.get("paintable")) and not self.is_source(name)
+        if obj is None or not obj.extras.get("paintable"):
+            return False
+        return name in self._under or not self.is_source(name)
 
     def take(self, name: str) -> TakeResult:
         """Draw the colour of an object into the pipette; the object turns grey."""
@@ -84,7 +97,7 @@ class PaintSystem:
         obj = self._scene.objects.get(name)
         if obj is None or not obj.extras.get("paintable"):
             return PaintResult.NOT_PAINTABLE
-        if name in self.pigments:
+        if name in self.pigments and name not in self._under:
             return PaintResult.OCCUPIED
         if pigment.color not in get_accepted_colors(obj):
             return PaintResult.REJECTED
@@ -116,7 +129,7 @@ class PaintSystem:
         while pending:
             name = pending.pop()
             # The origin may hold another colour by now (an L2 channel): send that one home too.
-            if name in self.pigments:
+            while name in self.pigments:
                 pending.extend(self._clear(name).origins)
             self._put(name, Pigment(self._source_colors[name], (name,)))
 
@@ -127,6 +140,8 @@ class PaintSystem:
         return [self._scene.objects[n] for n in names]
 
     def _put(self, name: str, pigment: Pigment) -> None:
+        if name in self.pigments:
+            self._under[name].append(self.pigments[name])
         self.pigments[name] = pigment
         for obj in self._group(name):
             obj.state = ObjectState.PAINTED
@@ -140,7 +155,10 @@ class PaintSystem:
             obj.painted_color = Color.NONE
             obj.glow_visible = False
         self._set_light(name, False)
-        return self.pigments.pop(name)
+        pigment = self.pigments.pop(name)
+        if self._under.get(name):
+            self._put(name, self._under[name].pop())
+        return pigment
 
     def _set_light(self, name: str, enabled: bool) -> None:
         light = self._scene.lights.get(linked_light_name(name))

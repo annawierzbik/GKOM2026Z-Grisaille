@@ -11,7 +11,7 @@ from pyglm import glm
 from src.core.extras import parse_color
 from src.core.scene import WorldObject
 from src.core.types import Color
-from src.gameplay.events import Bark, Card, LevelFinished, Note
+from src.gameplay.events import Bark, Card, Note
 from src.gameplay.physics import box_collider
 
 from .base import LevelScript, approach, move_object
@@ -36,9 +36,7 @@ WILT_DELAY = 1.2  # time to see the wrong arrangement before it wilts
 GATE_OPEN_ANGLE = math.radians(100.0)
 GATE_SPEED = 0.8  # fraction of the full movement per second
 BRIDGE_SPEED = 0.8
-CLOSURE_SPEED = 0.25
 CLIMB_SPEED = 1.5
-CRACK_RADIUS = 1.3
 
 # The stream can only be crossed here, so this splits the level into the house side and D.
 _STREAM_Z = -29.5
@@ -106,7 +104,6 @@ class Level1(LevelScript):
     def __init__(self, session: Session) -> None:
         super().__init__(session)
         scene = self.scene
-        self.paint = session.paint
         # One violet mends both halves of the footbridge.
         self.paint.link(BRIDGE_LEFT, BRIDGE_RIGHT)
 
@@ -123,9 +120,6 @@ class Level1(LevelScript):
             for name in (BRIDGE_LEFT, BRIDGE_RIGHT)
         }
         self._gazebo_was_lit = False
-        self.closed = False  # the sun shines and the level takes on colour
-        self._crack_open = False
-        self._finished = False
 
         self.dragonfly = Flyer(scene.objects["L1_dragonfly"], self._path("dragonfly"), 1.5)
         self.butterfly = Flyer(scene.objects["L1_butterfly"], self._path("butterfly"), 1.2)
@@ -173,6 +167,9 @@ class Level1(LevelScript):
     def can_interact(self, name: str) -> bool:
         return name == DRAWING or (name == IVY and self.paint.is_source(IVY))
 
+    def interact_label(self, name: str) -> str:
+        return "Read" if name == DRAWING else super().interact_label(name)
+
     # --- What happens then ---
 
     def on_targeted(self, name: str) -> None:
@@ -198,10 +195,7 @@ class Level1(LevelScript):
         if name == DRAWING:
             self.session.emit(Note(text=DRAWING_TEXT))
         elif name == IVY:
-            path = [_IVY_FOOT, _IVY_TOP, _IVY_EXIT]
-            if self.session.body.position.y > _PLATFORM_Y:
-                path.reverse()
-            self.session.follow_path(path, CLIMB_SPEED, "climb", facing=glm.vec2(0.0, -1.0))
+            self.climb([_IVY_FOOT, _IVY_TOP, _IVY_EXIT], CLIMB_SPEED, glm.vec2(0.0, -1.0))
 
     def on_trigger(self, name: str) -> None:
         if name == "TRIGGER_tutorial_mixing":
@@ -236,7 +230,7 @@ class Level1(LevelScript):
         self._update_gazebo()
         self._update_insects(dt)
         if self.closed:
-            self._update_closure(dt)
+            self.update_closure(dt, Color.YELLOW, Card.JOY, "L1_crack", "TRIGGER_final")
 
     def _update_gate(self, dt: float) -> None:
         if not self.gate_open or self._gate == 1.0:
@@ -269,19 +263,8 @@ class Level1(LevelScript):
     def _update_gazebo(self) -> None:
         dark = not self.paint.is_source(GAZEBO_LANTERN)
         self.scene.objects["L1_gazebo_darkness"].visible = dark
-        barrier = self.scene.colliders["COL_darkness_gazebo"]
-        pos, box = self.session.body.position, barrier.aabb
-        margin = self.session.body.radius
-        inside = (
-            box.min_pt.x - margin < pos.x < box.max_pt.x + margin
-            and box.min_pt.z - margin < pos.z < box.max_pt.z + margin
-            and pos.y > _PLATFORM_Y
-        )
         # Taking the light while standing inside must not wall the player in.
-        if not dark:
-            barrier.enabled = False
-        elif not inside:
-            barrier.enabled = True
+        self.set_barrier("COL_darkness_gazebo", closed=dark)
 
     def _update_insects(self, dt: float) -> None:
         if self.closed:
@@ -300,22 +283,3 @@ class Level1(LevelScript):
         elif butterfly.visible:
             away = self.butterfly.path[0] + glm.vec3(4.0, 9.0, -4.0)
             butterfly.visible = not self.butterfly.fly_to(away, dt)
-
-    def _update_closure(self, dt: float) -> None:
-        scene = self.scene
-        scene.level_saturation = approach(scene.level_saturation, 1.0, CLOSURE_SPEED * dt)
-        if scene.level_saturation < 1.0:
-            return
-        if not self._crack_open and self.session.inside("TRIGGER_final"):
-            self._crack_open = True
-            self.session.palette.permanent.add(Color.YELLOW)
-            self.session.show_card(Card.JOY)
-            scene.objects["L1_crack"].visible = True
-        crack = scene.objects["L1_crack"].transform.position
-        if (
-            self._crack_open
-            and not self._finished
-            and glm.distance(self.session.body.position, crack) < CRACK_RADIUS
-        ):
-            self._finished = True
-            self.session.emit(LevelFinished("L1"))

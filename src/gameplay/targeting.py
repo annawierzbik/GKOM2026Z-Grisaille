@@ -25,6 +25,12 @@ _FAR_PREFIXES = ("L1_sun", "L3_moon", "F_moon", "F_star_", "F_vortex_", "F_ancho
 @dataclass
 class Targeting:
     reach_overrides: dict[str, float] = field(default_factory=dict)
+    # Long floor objects, measured from a line instead of their (overlapping) bounding boxes.
+    segments: dict[str, tuple[glm.vec3, glm.vec3]] = field(default_factory=dict)
+    # Extra objects picked by looking at them, like the sky ones.
+    aimed: set[str] = field(default_factory=set)
+    # Water surfaces: picked where the view ray meets them, up to this distance from the player.
+    surfaces: dict[str, float] = field(default_factory=dict)
 
     def find(
         self,
@@ -34,9 +40,9 @@ class Targeting:
         camera: CameraState,
         is_usable: Callable[[str, WorldObject], bool],
     ) -> str | None:
-        """Return the best target name. A sky object under the crosshair beats a near one."""
-        best_near: tuple[float, str] | None = None
-        best_far: tuple[float, str] | None = None
+        """Return the best target name. A sky object under the crosshair beats a near one,
+        and a water surface only counts when there is nothing else."""
+        found: dict[str, list[tuple[float, str]]] = {"far": [], "near": [], "surface": []}
         for name, obj in scene.objects.items():
             if (
                 not obj.visible
@@ -45,22 +51,19 @@ class Targeting:
                 or obj.extras.get("out_of_reach")
             ):
                 continue
-            far = name.startswith(_FAR_PREFIXES)
-            score = (
-                _far_score(obj.aabb, camera)
-                if far
-                else _near_score(
-                    obj.aabb, feet, facing_xz, self.reach_overrides.get(name, DEFAULT_REACH)
-                )
-            )
-            if score is None or not is_usable(name, obj):
-                continue
-            if far:
-                best_far = min(best_far or (score, name), (score, name))
+            if name in self.surfaces:
+                kind, score = "surface", _surface_score(obj.aabb, feet, camera, self.surfaces[name])
+            elif name in self.aimed or name.startswith(_FAR_PREFIXES):
+                kind, score = "far", _far_score(obj.aabb, camera)
+            elif name in self.segments:
+                kind, score = "near", _segment_score(self.segments[name], feet, facing_xz)
             else:
-                best_near = min(best_near or (score, name), (score, name))
-        best = best_far or best_near
-        return best[1] if best else None
+                reach = self.reach_overrides.get(name, DEFAULT_REACH)
+                kind, score = "near", _near_score(obj.aabb, feet, facing_xz, reach)
+            if score is not None and is_usable(name, obj):
+                found[kind].append((score, name))
+        best = found["far"] or found["near"] or found["surface"]
+        return min(best)[1] if best else None
 
 
 def _near_score(box: AABB, feet: glm.vec3, facing_xz: glm.vec2, reach: float) -> float | None:
@@ -92,3 +95,37 @@ def _far_score(box: AABB, camera: CameraState) -> float | None:
     angle = math.acos(max(-1.0, min(1.0, glm.dot(to_center / distance, view))))
     angular_radius = math.atan2(glm.length(box.max_pt - box.min_pt) * 0.25, distance)
     return angle if angle <= FAR_CONE + angular_radius else None
+
+
+def _segment_score(
+    segment: tuple[glm.vec3, glm.vec3], feet: glm.vec3, facing_xz: glm.vec2
+) -> float | None:
+    start, end = segment
+    if abs(feet.y - start.y) > ABOVE_FEET:
+        return None
+    a, along = start.xz, end.xz - start.xz
+    t = glm.dot(feet.xz - a, along) / glm.dot(along, along)
+    to_line = a + along * glm.clamp(t, 0.0, 1.0) - feet.xz
+    distance = glm.length(to_line)
+    if distance > DEFAULT_REACH:
+        return None
+    # On top of a junction every channel is equally near, so the direction it runs in decides.
+    towards = to_line if distance > TOUCHING else a + along * 0.5 - feet.xz
+    length = glm.length(towards)
+    facing = glm.dot(towards, facing_xz) / length if length > 1e-4 else 1.0
+    if facing < MIN_FACING and distance > TOUCHING:
+        return None
+    return distance + 0.6 * (1.0 - facing)
+
+
+def _surface_score(
+    box: AABB, feet: glm.vec3, camera: CameraState, max_distance: float
+) -> float | None:
+    """Distance from the player to the point where the view ray meets a horizontal surface."""
+    view = glm.normalize(camera.target - camera.position)
+    if view.y > -1e-3:
+        return None
+    hit = camera.position + view * ((box.max_pt.y - camera.position.y) / view.y)
+    inside = box.min_pt.x <= hit.x <= box.max_pt.x and box.min_pt.z <= hit.z <= box.max_pt.z
+    distance = glm.distance(hit.xz, feet.xz)
+    return distance if inside and distance <= max_distance else None

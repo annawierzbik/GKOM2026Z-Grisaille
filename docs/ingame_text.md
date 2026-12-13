@@ -45,4 +45,7 @@ Shown above the highlighted object, next to the key: `[KEY] Take colour`
 | Paint | objects with `paintable` (when a colour is selected) |
 | Read | notes (objects with `note_screen`) |
 | Climb | grown ladders / vines / branches (L1 ivy, L2 vine, L3 willow, finale cypress) after they are painted green |
+| Board | L3 raft, from the pier or the jetty |
+| Sail | on the raft: sluice gates (at equal water levels), Ophelia, and the pier when at Ophelia |
+| Step ashore | on the raft: the pier, or the jetty when pond C is full |
 | Open | the L1 wicket gate from the inside, house doors in the finale once unlocked |

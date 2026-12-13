@@ -11,6 +11,7 @@ from src.core.scene import CharacterState, LevelScene, WorldObject
 from src.core.types import Color, Transform
 
 from .camera import FollowCamera
+from .cutscene import Cutscene
 from .events import Bark, Card, Event, Note
 from .levels import LEVEL_SCRIPTS, LevelScript
 from .painting import PaintResult, PaintSystem, TakeResult
@@ -68,7 +69,8 @@ def yaw_rotation(direction_xz: glm.vec2) -> glm.quat:
 
 
 class Session:
-    def __init__(self, scene: LevelScene) -> None:
+    def __init__(self, scene: LevelScene, seen_cards: set[Card] | None = None) -> None:
+        """`seen_cards` is shared between levels, so that no card is shown twice in a game."""
         self.scene = scene
         self.palette = Palette(set(PERMANENT_AT_START.get(scene.level_id, ())))
         self.paint = PaintSystem(scene, self.palette)
@@ -77,10 +79,11 @@ class Session:
         self.target: str | None = None
         self.results: list[ActionResult] = []  # outcomes of this frame, for messages and sounds
         self.events: list[Event] = []  # what the UI should show, also for this frame only
-        self._seen_cards: set[Card] = set()
+        self._seen_cards = seen_cards if seen_cards is not None else set()
         self._took_any = False
         self._path: PathMover | None = None
         self._path_animation = "climb"
+        self._cutscene: Cutscene | None = None
         self._action_left = 0.0
 
         spawn = scene.markers.get("SPAWN", Transform()).position
@@ -114,21 +117,39 @@ class Session:
         self._path_animation = animation
         self.facing = glm.vec2(facing)
 
+    def play(self, cutscene: Cutscene) -> None:
+        """Run a cutscene; the player can only look around until it ends."""
+        next(cutscene)
+        self._cutscene = cutscene
+        set_animation(self.player, "idle")
+
+    @property
+    def busy(self) -> bool:
+        """True while a path or a cutscene moves the player."""
+        return self._path is not None or self._cutscene is not None
+
+    def place(self, position: glm.vec3) -> None:
+        """Put the player somewhere, e.g. on a moving platform or at a checkpoint."""
+        self.body.position = glm.vec3(position)
+        self.body.vertical_speed = 0.0
+        self.body.grounded = True
+
     # --- Frame ---
 
     def update(self, dt: float, cmd: PlayerCommand) -> None:
         self.results.clear()
         self.events.clear()
         self.camera.look(cmd.look_dx, cmd.look_dy)
-        if self._path is not None:
+        if self._cutscene is not None:
+            self._advance_cutscene(dt)
+        elif self._path is not None:
             self._move_on_path(dt)
         else:
             self._move(dt, cmd)
         self.player.transform.position = glm.vec3(self.body.position)
         self.player.transform.rotation = yaw_rotation(self.facing)
         self.camera.update(self.scene.camera, self.world, self.body.position, dt)
-        if self._path is None:
-            self._apply_actions(cmd)
+        self._apply_actions(cmd)  # while busy there is no target, only the palette works
         self._check_triggers()
         self.script.update(dt)
         # Last, so the highlight already reflects what this frame changed.
@@ -167,6 +188,13 @@ class Session:
         if self._path.done:
             self._path = None
 
+    def _advance_cutscene(self, dt: float) -> None:
+        self.body.touched.clear()
+        try:
+            self._cutscene.send(dt)
+        except StopIteration:
+            self._cutscene = None
+
     def _play_action(self, name: str) -> None:
         set_animation(self.player, name, loop=False)
         self.player.animation_time = 0.0
@@ -190,7 +218,7 @@ class Session:
         if previous is not None:
             self.scene.objects[previous].highlighted = False
         self.target = None
-        if self._path is None:
+        if not self.busy:
             self.target = self.targeting.find(
                 self.scene, self.body.position, self.facing, self.scene.camera, self._is_usable
             )
@@ -212,7 +240,7 @@ class Session:
             self.palette.select_permanent(cmd.select)
         elif cmd.select is not None:
             self.palette.select_slot(cmd.select)
-        if cmd.let_go:
+        if cmd.let_go and self.script.can_let_go():
             self.paint.let_go_selected()
         if cmd.pour:
             poured = self.palette.pour()

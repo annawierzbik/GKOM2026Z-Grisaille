@@ -57,12 +57,15 @@ GKOM2026Z-Grisaille/
 │   │   ├── physics.py         # player movement, NumPy COL_* collisions, climbing
 │   │   ├── camera.py          # 3rd-person camera with obstacle collision
 │   │   ├── targeting.py       # nearest interactive object selection
+│   │   ├── cutscene.py        # timed sequences written as generators
 │   │   ├── lady_ai.py         # the Lady state machine (patrol, LOS, painting over)
-│   │   └── levels/            # level1.py, level2.py, level3.py, finale.py
+│   │   └── levels/            # base.py (shared hooks), level1.py, level2.py, level3.py, finale.py
 │   └── ui/                    # [Track B] HUD & screen flow (uses UI2DRenderer only)
 │       ├── controls.py        # all key/mouse bindings in one place
 │       ├── hud.py             # palette, mixing tray drag-and-drop, pipette, Lady eye, barks
-│       └── screens.py         # menu, pause, notes, tutorials T1-T7, transitions, prologue/epilogue
+│       ├── screens.py         # menu, pause, notes, tutorials T1-T7, transitions, prologue/epilogue
+│       ├── flow.py            # which page is shown and what follows it
+│       └── texts.py           # tutorial cards, barks and hints
 ├── tests/                     # pytest unit tests for src/gameplay/ and src/core/
 ├── requirements.txt
 └── .gitignore

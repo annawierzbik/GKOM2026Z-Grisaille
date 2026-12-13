@@ -14,6 +14,9 @@ class Bark(Enum):
     PIPETTE_FULL = "pipette_full"
     NO_ROOM = "no_room"
     FIRST_COLOR = "first_color"
+    LADY_SEES = "lady_sees"
+    CAUGHT = "caught"
+    RESPAWN = "respawn"
 
 
 class Card(Enum):
@@ -25,6 +28,9 @@ class Card(Enum):
     MIXING = "T4"
     NOTHING_IS_LOST = "T5"
     JOY = "T6a"
+    ANGER = "T6b"
+    SADNESS = "T6c"
+    LADY = "T7"
 
 
 @dataclass(frozen=True)

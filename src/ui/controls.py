@@ -65,6 +65,11 @@ def pressed(inp: InputState, action: Action) -> bool:
     return _MOUSE[action][0] in inp.mouse_pressed
 
 
+def advanced(inp: InputState) -> bool:
+    """A click, Space or Enter: go on to the next page or slide."""
+    return 0 in inp.mouse_pressed or not inp.keys_pressed.isdisjoint((32, 257))
+
+
 def player_command(inp: InputState) -> PlayerCommand:
     """Translate raw input. While the cursor is free the mouse belongs to the HUD."""
     cursor_free = held(inp, Action.FREE_CURSOR)

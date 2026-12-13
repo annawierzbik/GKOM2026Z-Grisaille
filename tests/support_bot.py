@@ -61,7 +61,7 @@ class Bot:
             box = self.session.scene.objects[name].aabb
             center = (box.min_pt + box.max_pt) * 0.5
             pos = self.session.body.position
-            if glm.distance(center, pos) > 10.0:
+            if glm.distance(center, pos) > 10.0 or name in self.session.targeting.aimed:
                 self.step(**self._aim(center, self.session.scene.camera.position))
             else:
                 # Turning on the spot takes a tiny step, as it does for the player.
@@ -77,8 +77,45 @@ class Bot:
 
     def paint(self, name: str, color: Color) -> None:
         self.target(name)
-        self.step(select=self.slot(color), paint=True)
+        self.select(color)
+        self.step(paint=True)
         assert self.session.results == [PaintResult.PAINTED], (name, color)
+
+    def select(self, color: Color) -> None:
+        permanent = color in self.session.palette.permanent
+        self.step(select=color if permanent else self.slot(color))
+
+    def interact(self, name: str) -> None:
+        self.target(name)
+        self.step(interact=True)
+
+    def until_free(self, timeout: float = 30.0) -> None:
+        """Wait for a path or cutscene to end."""
+        for _ in range(round(timeout / DT)):
+            self.step()
+            if not self.session.busy:
+                return
+        raise AssertionError("still busy")
+
+    def _look_at_water(self, name: str, point: tuple[float, float]) -> None:
+        """Aim the camera at a point on a pond, as ponds are too big to face."""
+        for _ in range(60):
+            y = self.session.scene.objects[name].transform.position.y
+            goal = glm.vec3(point[0], y, point[1])
+            self.step(**self._aim(goal, self.session.scene.camera.position))
+        assert self.session.target == name, self.session.target
+
+    def paint_water(self, name: str, color: Color, point: tuple[float, float]) -> None:
+        self._look_at_water(name, point)
+        self.select(color)
+        self.step(paint=True)
+        assert self.session.results == [PaintResult.PAINTED], (name, color)
+
+    def take_water(self, name: str, point: tuple[float, float]) -> None:
+        self._look_at_water(name, point)
+        self.step(take=True)
+        assert self.session.results == [TakeResult.TAKEN], name
+        self.step(pour=True)
 
     def slot(self, color: Color) -> int:
         slots = self.session.palette.slots
@@ -86,6 +123,9 @@ class Bot:
 
     def mix(self, a: Color, b: Color) -> None:
         palette = self.session.palette
-        assert palette.drop_slot_in_tray(self.slot(a))
-        assert palette.drop_slot_in_tray(self.slot(b))
+        for color in (a, b):
+            if color in palette.permanent:
+                assert palette.drop_permanent_in_tray(color)
+            else:
+                assert palette.drop_slot_in_tray(self.slot(color))
         assert palette.take_tray_result(palette.free_slot())
