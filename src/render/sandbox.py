@@ -23,8 +23,10 @@ from pyglm import glm
 from src.core.input_state import InputState
 from src.core.scene import CameraState, LevelScene, WorldObject
 from src.core.types import Color, ObjectState, Transform
+from src.core.ui_interface import VIRTUAL_HEIGHT, VIRTUAL_WIDTH, UI2DRenderer
 from src.render.glb_loader import LEVEL_GLB_PATHS, GPUResources, load_level_glb
 from src.render.renderer3d import DebugOverlayFlags, Renderer3D, RenderStats
+from src.render.ui_renderer import UI_DIR, UIRenderer, UIRenderStats
 from src.render.window import Window
 
 if TYPE_CHECKING:
@@ -53,10 +55,12 @@ KEY_X = 88
 KEY_ESCAPE = 256
 KEY_TAB = 258
 KEY_F1 = 290
+KEY_F2 = 291
 KEY_F11 = 300
 KEY_F12 = 301
 KEY_LEFT_SHIFT = 340
 KEY_RIGHT_SHIFT = 344
+MOUSE_BUTTON_LEFT = 0
 MOUSE_BUTTON_RIGHT = 1
 
 _STATE_CYCLE: tuple[ObjectState, ...] = (
@@ -291,6 +295,7 @@ def build_capture_metadata(
     camera_pitch_deg: float,
     selected_object_name: str | None = None,
     debug_overlay: bool = False,
+    ui_overlay: str = "off",
     render_stats: RenderStats | None = None,
 ) -> dict[str, Any]:
     """Build a JSON-serializable diagnostic frame snapshot."""
@@ -323,6 +328,7 @@ def build_capture_metadata(
         "level_id": scene.level_id,
         "fps": round(float(fps), 2),
         "debug_overlay": debug_overlay,
+        "ui_overlay": ui_overlay,
         "window": {
             "window_size": [int(window_size[0]), int(window_size[1])],
             "framebuffer_size": [int(framebuffer_size[0]), int(framebuffer_size[1])],
@@ -367,6 +373,7 @@ def save_diagnostic_capture(
     capture_dir: Path = DEFAULT_CAPTURE_DIR,
     selected_object_name: str | None = None,
     debug_overlay: bool = False,
+    ui_overlay: str = "off",
     render_stats: RenderStats | None = None,
 ) -> tuple[Path, Path]:
     """Save a paired PNG framebuffer capture and JSON frame-state dump."""
@@ -389,6 +396,7 @@ def save_diagnostic_capture(
         camera_pitch_deg=free_cam.pitch_deg,
         selected_object_name=selected_object_name,
         debug_overlay=debug_overlay,
+        ui_overlay=ui_overlay,
         render_stats=render_stats,
     )
     json_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -553,8 +561,511 @@ class CalibrationRenderer:
         self._mesh_prog.release()
 
 
+_SLOT_RE = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*r(\d+(?:\.\d+)?)")
+_SIZE_RE = re.compile(r"(\d+)\s*x\s*(\d+)")
+
+
+@dataclass(frozen=True)
+class SlotCircle:
+    """Circular paint slot defined in source sprite pixel coordinates (sandbox F2 helper)."""
+
+    cx: float
+    cy: float
+    radius: float
+
+    def to_virtual_center(self, origin_x: float, origin_y: float, scale: float = 1.0) -> tuple[float, float]:
+        return (origin_x + self.cx * scale, origin_y + self.cy * scale)
+
+    def to_virtual_rect(
+        self,
+        origin_x: float,
+        origin_y: float,
+        scale: float = 1.0,
+    ) -> tuple[float, float, float, float]:
+        diameter = self.radius * 2.0 * scale
+        return (
+            origin_x + (self.cx - self.radius) * scale,
+            origin_y + (self.cy - self.radius) * scale,
+            diameter,
+            diameter,
+        )
+
+    def contains_point(
+        self,
+        vx: float,
+        vy: float,
+        origin_x: float,
+        origin_y: float,
+        scale: float = 1.0,
+    ) -> bool:
+        cx, cy = self.to_virtual_center(origin_x, origin_y, scale)
+        r = self.radius * scale
+        dx = vx - cx
+        dy = vy - cy
+        return (dx * dx + dy * dy) <= (r * r)
+
+
+@dataclass(frozen=True)
+class PaletteSlotLayout:
+    image_width: int
+    image_height: int
+    collected: tuple[SlotCircle, ...]
+    permanent: tuple[SlotCircle, ...]
+
+
+@dataclass(frozen=True)
+class MixingTraySlotLayout:
+    image_width: int
+    image_height: int
+    input_1: SlotCircle
+    input_2: SlotCircle
+    result: SlotCircle
+
+
+def _parse_slot_circles(line: str) -> list[SlotCircle]:
+    return [
+        SlotCircle(cx=float(m.group(1)), cy=float(m.group(2)), radius=float(m.group(3)))
+        for m in _SLOT_RE.finditer(line)
+    ]
+
+
+def load_palette_slots(path: Path = UI_DIR / "palette_slots.txt") -> PaletteSlotLayout:
+    """Parse ``UI/palette_slots.txt`` for the F2 sandbox mock HUD."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    img_w, img_h = 660, 460
+    collected: list[SlotCircle] = []
+    permanent: list[SlotCircle] = []
+
+    for line in lines:
+        lower = line.lower()
+        if "palette.png" in lower:
+            match = _SIZE_RE.search(line)
+            if match:
+                img_w, img_h = int(match.group(1)), int(match.group(2))
+        elif "collected" in lower:
+            collected = _parse_slot_circles(line)
+        elif "permanent" in lower:
+            permanent = _parse_slot_circles(line)
+
+    if len(collected) != 3 or len(permanent) != 3:
+        raise ValueError(
+            f"Expected 3 collected and 3 permanent slots in {path}, "
+            f"found {len(collected)} and {len(permanent)}"
+        )
+
+    return PaletteSlotLayout(
+        image_width=img_w,
+        image_height=img_h,
+        collected=tuple(collected),
+        permanent=tuple(permanent),
+    )
+
+
+def load_mixing_tray_slots(path: Path = UI_DIR / "mixing_tray_slots.txt") -> MixingTraySlotLayout:
+    """Parse ``UI/mixing_tray_slots.txt`` for the F2 sandbox mock HUD."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    img_w, img_h = 480, 180
+    input_1: SlotCircle | None = None
+    input_2: SlotCircle | None = None
+    result: SlotCircle | None = None
+
+    for line in lines:
+        lower = line.lower()
+        if "mixing_tray.png" in lower:
+            match = _SIZE_RE.search(line)
+            if match:
+                img_w, img_h = int(match.group(1)), int(match.group(2))
+        elif lower.startswith("input 1"):
+            slots = _parse_slot_circles(line)
+            if slots:
+                input_1 = slots[0]
+        elif lower.startswith("input 2"):
+            slots = _parse_slot_circles(line)
+            if slots:
+                input_2 = slots[0]
+        elif lower.startswith("result"):
+            slots = _parse_slot_circles(line)
+            if slots:
+                result = slots[0]
+
+    if input_1 is None or input_2 is None or result is None:
+        raise ValueError(f"Failed to parse Input 1 / Input 2 / Result slots from {path}")
+
+    return MixingTraySlotLayout(
+        image_width=img_w,
+        image_height=img_h,
+        input_1=input_1,
+        input_2=input_2,
+        result=result,
+    )
+
+
+_UI_MODES: tuple[str, ...] = ("off", "hud", "note")
+_LADY_EYE_STATES: tuple[str, ...] = ("closed", "watchful", "sees")
+
+_PAINT_BLOB_PATHS: dict[Color, str] = {
+    Color.YELLOW: "UI/paint_yellow.png",
+    Color.RED: "UI/paint_red.png",
+    Color.BLUE: "UI/paint_blue.png",
+    Color.GREEN: "UI/paint_green.png",
+    Color.ORANGE: "UI/paint_orange.png",
+    Color.VIOLET: "UI/paint_violet.png",
+}
+
+_LADY_EYE_PATHS: dict[str, str] = {
+    "closed": "UI/lady_eye_closed.png",
+    "watchful": "UI/lady_eye_watchful.png",
+    "sees": "UI/lady_eye_sees.png",
+}
+
+
+class MockUIOverlay:
+    """F2 interactive UI verification overlay speaking solely through ``UI2DRenderer``."""
+
+    PALETTE_SCALE: float = 0.72
+    PALETTE_X: float = 28.0
+    PALETTE_Y: float = float(VIRTUAL_HEIGHT) - 460.0 * 0.72 - 24.0
+
+    TRAY_SCALE: float = 0.85
+    TRAY_X: float = float(VIRTUAL_WIDTH) - 480.0 * 0.85 - 32.0
+    TRAY_Y: float = float(VIRTUAL_HEIGHT) - 180.0 * 0.85 - 24.0
+
+    PIPETTE_SIZE: float = 240.0
+    PIPETTE_X: float = float(VIRTUAL_WIDTH) - 240.0 - 30.0
+    PIPETTE_Y: float = TRAY_Y - 220.0
+
+    EYE_W: float = 300.0 * 0.78
+    EYE_H: float = 200.0 * 0.78
+    EYE_X: float = (float(VIRTUAL_WIDTH) - 300.0 * 0.78) * 0.5
+    EYE_Y: float = 18.0
+
+    NOTE_W: float = 700.0
+    NOTE_H: float = 900.0
+    NOTE_X: float = (float(VIRTUAL_WIDTH) - 700.0) * 0.5
+    NOTE_Y: float = 64.0
+
+    def __init__(self) -> None:
+        self.mode: str = "off"
+        self.palette_layout = load_palette_slots()
+        self.tray_layout = load_mixing_tray_slots()
+
+        self.collected_slots: list[Color] = [Color.RED, Color.YELLOW, Color.NONE]
+        self.permanent_slots: list[Color] = [Color.YELLOW, Color.BLUE, Color.NONE]
+        self.tray_slots: list[Color] = [Color.YELLOW, Color.BLUE, Color.GREEN]
+        self.pipette_color: Color = Color.RED
+        self.lady_eye_index: int = 1  # watchful by default
+        self.hovered_label: str = "-"
+
+    @property
+    def lady_eye_state(self) -> str:
+        return _LADY_EYE_STATES[self.lady_eye_index]
+
+    def cycle_mode(self) -> str:
+        idx = (_UI_MODES.index(self.mode) + 1) % len(_UI_MODES)
+        self.mode = _UI_MODES[idx]
+        self.hovered_label = "-"
+        return self.mode
+
+    def update(self, inp: InputState, *, cursor_locked: bool) -> None:
+        """Update hover state and interactive click actions in virtual 1920x1080 space."""
+        self.hovered_label = "-"
+        if self.mode == "off" or cursor_locked:
+            return
+
+        mx, my = inp.mouse_x, inp.mouse_y
+        clicked = MOUSE_BUTTON_LEFT in inp.mouse_pressed
+
+        if self.mode == "note":
+            if self.NOTE_X <= mx <= self.NOTE_X + self.NOTE_W and self.NOTE_Y <= my <= self.NOTE_Y + self.NOTE_H:
+                self.hovered_label = "note_F_rhyme"
+            elif 760.0 <= mx <= 1160.0 and 975.0 <= my <= 1055.0:
+                self.hovered_label = "click to close"
+                if clicked:
+                    self.mode = "off"
+            elif clicked:
+                self.mode = "off"
+            return
+
+        # --- HUD hit-testing ---
+        for idx, slot in enumerate(self.palette_layout.collected):
+            if slot.contains_point(mx, my, self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE):
+                col = self.collected_slots[idx]
+                self.hovered_label = f"palette.collected[{idx}] ({col.value})"
+                if clicked:
+                    self.pipette_color = col
+                return
+
+        for idx, slot in enumerate(self.palette_layout.permanent):
+            if slot.contains_point(mx, my, self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE):
+                col = self.permanent_slots[idx]
+                self.hovered_label = f"palette.permanent[{idx}] ({col.value})"
+                if clicked:
+                    self.pipette_color = col
+                return
+
+        tray_circles = (
+            ("tray.input_1", self.tray_layout.input_1, self.tray_slots[0]),
+            ("tray.input_2", self.tray_layout.input_2, self.tray_slots[1]),
+            ("tray.result", self.tray_layout.result, self.tray_slots[2]),
+        )
+        for label, slot, col in tray_circles:
+            if slot.contains_point(mx, my, self.TRAY_X, self.TRAY_Y, self.TRAY_SCALE):
+                self.hovered_label = f"{label} ({col.value})"
+                if clicked:
+                    self.pipette_color = col
+                return
+
+        if self.EYE_X <= mx <= self.EYE_X + self.EYE_W and self.EYE_Y <= my <= self.EYE_Y + self.EYE_H:
+            self.hovered_label = f"lady_eye ({self.lady_eye_state})"
+            if clicked:
+                self.lady_eye_index = (self.lady_eye_index + 1) % len(_LADY_EYE_STATES)
+
+    def render(
+        self,
+        ui: UI2DRenderer,
+        inp: InputState,
+        *,
+        fb_size: tuple[int, int],
+        cursor_locked: bool,
+    ) -> None:
+        if self.mode == "off":
+            return
+
+        if self.mode == "hud":
+            self._render_hud(ui, inp, fb_size=fb_size)
+        elif self.mode == "note":
+            self._render_note(ui)
+
+        self._render_safe_frame_border(ui)
+        if not cursor_locked:
+            self._render_virtual_crosshair(ui, inp.mouse_x, inp.mouse_y)
+
+    def _render_hud(
+        self,
+        ui: UI2DRenderer,
+        inp: InputState,
+        *,
+        fb_size: tuple[int, int],
+    ) -> None:
+        mx, my = inp.mouse_x, inp.mouse_y
+
+        # 1. Palette + slots from UI/palette_slots.txt
+        pal_w = self.palette_layout.image_width * self.PALETTE_SCALE
+        pal_h = self.palette_layout.image_height * self.PALETTE_SCALE
+        ui.draw_sprite("UI/palette.png", self.PALETTE_X, self.PALETTE_Y, pal_w, pal_h)
+
+        for idx, slot in enumerate(self.palette_layout.collected):
+            sx, sy, sw, sh = slot.to_virtual_rect(self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE)
+            col = self.collected_slots[idx]
+            if col in _PAINT_BLOB_PATHS:
+                ui.draw_sprite(_PAINT_BLOB_PATHS[col], sx, sy, sw, sh)
+            if slot.contains_point(mx, my, self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE):
+                self._draw_slot_hover_ring(ui, sx, sy, sw, sh)
+
+        for idx, slot in enumerate(self.palette_layout.permanent):
+            sx, sy, sw, sh = slot.to_virtual_rect(self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE)
+            col = self.permanent_slots[idx]
+            if col in _PAINT_BLOB_PATHS:
+                ui.draw_sprite(_PAINT_BLOB_PATHS[col], sx, sy, sw, sh)
+            if slot.contains_point(mx, my, self.PALETTE_X, self.PALETTE_Y, self.PALETTE_SCALE):
+                self._draw_slot_hover_ring(ui, sx, sy, sw, sh)
+
+        # 2. Mixing tray + slots from UI/mixing_tray_slots.txt
+        tray_w = self.tray_layout.image_width * self.TRAY_SCALE
+        tray_h = self.tray_layout.image_height * self.TRAY_SCALE
+        ui.draw_sprite("UI/mixing_tray.png", self.TRAY_X, self.TRAY_Y, tray_w, tray_h)
+
+        tray_items = (
+            (self.tray_layout.input_1, self.tray_slots[0]),
+            (self.tray_layout.input_2, self.tray_slots[1]),
+            (self.tray_layout.result, self.tray_slots[2]),
+        )
+        for slot, col in tray_items:
+            sx, sy, sw, sh = slot.to_virtual_rect(self.TRAY_X, self.TRAY_Y, self.TRAY_SCALE)
+            if col in _PAINT_BLOB_PATHS:
+                ui.draw_sprite(_PAINT_BLOB_PATHS[col], sx, sy, sw, sh)
+            if slot.contains_point(mx, my, self.TRAY_X, self.TRAY_Y, self.TRAY_SCALE):
+                self._draw_slot_hover_ring(ui, sx, sy, sw, sh)
+
+        # 3. Pipette with tinted liquid mask
+        ui.draw_sprite(
+            "UI/pipette_empty.png",
+            self.PIPETTE_X,
+            self.PIPETTE_Y,
+            self.PIPETTE_SIZE,
+            self.PIPETTE_SIZE,
+        )
+        if self.pipette_color is not Color.NONE:
+            r, g, b = PALETTE_RGB[self.pipette_color]
+            ui.draw_sprite(
+                "UI/pipette_liquid_mask.png",
+                self.PIPETTE_X,
+                self.PIPETTE_Y,
+                self.PIPETTE_SIZE,
+                self.PIPETTE_SIZE,
+                tint=(r, g, b, 0.92),
+            )
+
+        # 4. Lady eye indicator (top-center)
+        eye_path = _LADY_EYE_PATHS[self.lady_eye_state]
+        eye_hover = self.EYE_X <= mx <= self.EYE_X + self.EYE_W and self.EYE_Y <= my <= self.EYE_Y + self.EYE_H
+        eye_tint = (1.0, 0.96, 0.85, 1.0) if eye_hover else (1.0, 1.0, 1.0, 0.96)
+        ui.draw_sprite(eye_path, self.EYE_X, self.EYE_Y, self.EYE_W, self.EYE_H, tint=eye_tint)
+
+        # 5. Telemetry card + font / alignment showcase
+        ui.draw_rect(24.0, 24.0, 520.0, 174.0, (0.05, 0.05, 0.07, 0.72))
+        ui.draw_text("Grisaille", 42.0, 34.0, 44, font="title", color=(0.95, 0.90, 0.78, 1.0))
+        ui.draw_text(
+            f"UI Test [F2: HUD]  |  Cursor ({round(mx)}, {round(my)})",
+            42.0,
+            92.0,
+            24,
+            font="body",
+            color=(0.94, 0.92, 0.87, 1.0),
+        )
+        ui.draw_text(
+            f"FB {fb_size[0]}x{fb_size[1]}  |  Pipette: {self.pipette_color.value}  |  Eye: {self.lady_eye_state}",
+            42.0,
+            126.0,
+            23,
+            font="italic",
+            color=(0.84, 0.82, 0.76, 1.0),
+        )
+        ui.draw_text(
+            f"Hover: {self.hovered_label}",
+            42.0,
+            158.0,
+            23,
+            font="body",
+            color=(0.97, 0.85, 0.44, 1.0),
+        )
+
+        # Right-aligned controls hint
+        ui.draw_rect(1410.0, 24.0, 486.0, 46.0, (0.05, 0.05, 0.07, 0.62))
+        ui.draw_text(
+            "LMB: slots / Lady eye   |   F2: Note & Fonts",
+            1880.0,
+            34.0,
+            24,
+            font="body",
+            color=(0.93, 0.91, 0.85, 0.96),
+            align="right",
+        )
+
+        # Bottom-center Lucienne bark subtitle
+        ui.draw_rect(560.0, 998.0, 800.0, 54.0, (0.04, 0.04, 0.06, 0.64))
+        ui.draw_text(
+            "Colours are emotions — and they can be taken.",
+            960.0,
+            1009.0,
+            29,
+            font="italic",
+            color=(0.96, 0.94, 0.88, 1.0),
+            align="center",
+        )
+
+    def _render_note(self, ui: UI2DRenderer) -> None:
+        # 65% black screen dim per UI/README.txt
+        ui.draw_rect(0.0, 0.0, float(VIRTUAL_WIDTH), float(VIRTUAL_HEIGHT), (0.0, 0.0, 0.0, 0.65))
+
+        # Centered readable note (700x900)
+        ui.draw_sprite(
+            "UI/notes/note_F_rhyme.png",
+            self.NOTE_X,
+            self.NOTE_Y,
+            self.NOTE_W,
+            self.NOTE_H,
+        )
+
+        # Engine-rendered bottom hint
+        ui.draw_text(
+            "click to close",
+            960.0,
+            994.0,
+            32,
+            font="italic",
+            color=(0.95, 0.92, 0.85, 0.96),
+            align="center",
+        )
+
+        # Left parchment panel demonstrating all 3 FontRoles + max_width word wrapping
+        panel_x, panel_y, panel_w, panel_h = 52.0, 270.0, 510.0, 362.0
+        ui.draw_sprite("UI/panel.png", panel_x, panel_y, panel_w, panel_h)
+        cx = panel_x + panel_w * 0.5
+        ui.draw_text(
+            "The Starry Night",
+            cx,
+            panel_y + 48.0,
+            38,
+            font="title",
+            color=(0.15, 0.11, 0.09, 0.96),
+            align="center",
+        )
+        ui.draw_text(
+            "Mixing — Tutorial T4",
+            cx,
+            panel_y + 104.0,
+            26,
+            font="body",
+            color=(0.24, 0.17, 0.12, 0.96),
+            align="center",
+        )
+        ui.draw_text(
+            "Drag two colours into the mixing tray. Yellow and blue make green. "
+            "Yellow and red make orange. Red and blue make violet. Mixing uses up both colours.",
+            cx,
+            panel_y + 148.0,
+            24,
+            font="italic",
+            color=(0.18, 0.14, 0.11, 0.95),
+            align="center",
+            max_width=380.0,
+        )
+
+        # Right status hint
+        ui.draw_text(
+            "F2: Close UI Overlay",
+            1880.0,
+            34.0,
+            24,
+            font="body",
+            color=(0.92, 0.90, 0.85, 0.90),
+            align="right",
+        )
+
+    @staticmethod
+    def _draw_slot_hover_ring(ui: UI2DRenderer, x: float, y: float, w: float, h: float) -> None:
+        pad = w * 0.10
+        ui.draw_sprite(
+            "UI/highlight_ring.png",
+            x - pad,
+            y - pad,
+            w + pad * 2.0,
+            h + pad * 2.0,
+            tint=(1.0, 0.93, 0.68, 0.95),
+        )
+
+    @staticmethod
+    def _render_safe_frame_border(ui: UI2DRenderer) -> None:
+        """Thin 2 px border around the virtual 1920x1080 rect to verify 16:9 letterboxing."""
+        border = (0.95, 0.88, 0.68, 0.32)
+        w = float(VIRTUAL_WIDTH)
+        h = float(VIRTUAL_HEIGHT)
+        ui.draw_rect(0.0, 0.0, w, 2.0, border)
+        ui.draw_rect(0.0, h - 2.0, w, 2.0, border)
+        ui.draw_rect(0.0, 2.0, 2.0, h - 4.0, border)
+        ui.draw_rect(w - 2.0, 2.0, 2.0, h - 4.0, border)
+
+    @staticmethod
+    def _render_virtual_crosshair(ui: UI2DRenderer, mx: float, my: float) -> None:
+        """Draw a crisp crosshair at virtual (mouse_x, mouse_y) to check cursor mapping."""
+        accent = (1.0, 0.92, 0.45, 0.90)
+        ui.draw_rect(mx - 12.0, my - 1.0, 24.0, 2.0, accent)
+        ui.draw_rect(mx - 1.0, my - 12.0, 2.0, 24.0, accent)
+
+
 class SandboxApp:
-    """Standalone Track A test harness driving Window, FreeCamera, glb_loader, and Renderer3D."""
+    """Standalone Track A test harness driving Window, FreeCamera, glb_loader, Renderer3D, and UIRenderer."""
 
     def __init__(
         self,
@@ -574,9 +1085,11 @@ class SandboxApp:
         self.capture_dir = capture_dir
         self.free_cam = FreeCamera.default()
         self.debug_overlay = DebugOverlayFlags(enabled=False)
+        self.mock_ui = MockUIOverlay()
 
         self._renderer3d = Renderer3D(self.window.ctx)
         self._cal_renderer = CalibrationRenderer(self.window.ctx)
+        self._ui_renderer = UIRenderer(self.window.ctx)
         self.resources: GPUResources | None = None
         self.scene: LevelScene = build_calibration_scene()
 
@@ -588,6 +1101,7 @@ class SandboxApp:
         self._selectable_names: list[str] = []
         self._selected_index: int = -1
         self._last_stats = RenderStats()
+        self._last_ui_stats = UIRenderStats()
 
         self._persistent_cursor_lock = False
         self._elapsed_time = 0.0
@@ -665,6 +1179,19 @@ class SandboxApp:
             else:
                 self._last_stats = self._cal_renderer.render(self.scene, self.window.aspect_ratio)
 
+            if self.mock_ui.mode != "off":
+                fb_w, fb_h = self.window.framebuffer_size
+                with self._ui_renderer.frame(fb_w, fb_h):
+                    self.mock_ui.render(
+                        self._ui_renderer,
+                        inp,
+                        fb_size=(fb_w, fb_h),
+                        cursor_locked=self.window.cursor_locked,
+                    )
+                self._last_ui_stats = self._ui_renderer.last_stats
+            else:
+                self._last_ui_stats = UIRenderStats()
+
             if KEY_F12 in inp.keys_pressed:
                 png_path, json_path = save_diagnostic_capture(
                     self.window,
@@ -673,6 +1200,7 @@ class SandboxApp:
                     capture_dir=self.capture_dir,
                     selected_object_name=self.selected_object_name,
                     debug_overlay=self.debug_overlay.enabled,
+                    ui_overlay=self.mock_ui.mode,
                     render_stats=self._last_stats,
                 )
                 print(f"[F12] Saved capture: {png_path.name} + {json_path.name}")
@@ -694,6 +1222,7 @@ class SandboxApp:
         if self.resources is not None:
             self.resources.release()
             self.resources = None
+        self._ui_renderer.release()
         self._renderer3d.release()
         self._cal_renderer.release()
         self.window.close()
@@ -714,6 +1243,12 @@ class SandboxApp:
             self.debug_overlay.enabled = not self.debug_overlay.enabled
             state_txt = "ON" if self.debug_overlay.enabled else "OFF"
             print(f"[F1] Debug overlay: {state_txt} (COL_*, TRIGGER_*, LIGHT_*, markers, selected AABB)")
+
+        if KEY_F2 in inp.keys_pressed:
+            new_mode = self.mock_ui.cycle_mode()
+            if new_mode != "off" and self._persistent_cursor_lock:
+                self._persistent_cursor_lock = False
+            print(f"[F2] UI test overlay: {new_mode.upper()} (off -> hud -> note)")
 
         if KEY_1 in inp.keys_pressed:
             self.load_level("L1")
@@ -773,6 +1308,8 @@ class SandboxApp:
         want_lock = self._persistent_cursor_lock or rmb_held
         self.window.set_cursor_locked(want_lock)
 
+        self.mock_ui.update(inp, cursor_locked=self.window.cursor_locked)
+
     def _update_scene(self, inp: InputState, dt: float) -> None:
         self.free_cam.update(inp, dt, look_active=self.window.cursor_locked)
         self.free_cam.sync_to_scene_camera(self.scene.camera)
@@ -816,24 +1353,26 @@ class SandboxApp:
         pos = self.scene.camera.position
         lock_label = "LOCKED" if self.window.cursor_locked else "FREE"
         dbg_label = "F1:ON" if self.debug_overlay.enabled else "F1:OFF"
+        ui_label = f"F2:{self.mock_ui.mode.upper()}"
         sel_label = self.selected_object_name or "-"
         self.window.set_title(
             f"Grisaille Sandbox [{self.scene.level_id}] | "
             f"{self.window.fps:5.1f} FPS | "
-            f"DC:{self._last_stats.draw_calls} | "
-            f"Sat:{self.scene.level_saturation:.2f} {dbg_label} | "
+            f"DC:{self._last_stats.draw_calls}+{self._last_ui_stats.draw_calls} | "
+            f"Sat:{self.scene.level_saturation:.2f} {dbg_label} {ui_label} | "
             f"Sel:{sel_label} | Cam({pos.x:+.1f},{pos.y:+.1f},{pos.z:+.1f}) | {lock_label}"
         )
 
     @staticmethod
     def _print_controls() -> None:
-        print("Grisaille Sandbox (Foundation — Grisaille states, saturation, UV anim, highlight ring)")
+        print("Grisaille Sandbox (Foundation — Grisaille states, highlight ring, 2D UIRenderer)")
         print("  1 / 2 / 3 / 4      : Load level L1 / L2 / L3 / F")
         print("  0                  : Load Phase 1 calibration scene")
         print("  Tab / Shift+Tab    : Cycle selected interactive object (F to focus camera)")
         print("  C / X / H          : Cycle state / painted color / toggle highlight ring")
         print("  - / = (hold)       : Sweep global level_saturation (0.0 grisaille -> 1.0 closure)")
         print("  F1                 : Toggle debug wireframe (COL_*, TRIGGER_*, LIGHT_*, markers)")
+        print("  F2                 : Cycle 2D UI test overlay (OFF -> HUD -> NOTE & Fonts)")
         print("  WASD / Q E / Shift : Free-Cam move / down-up / speed boost")
         print("  RMB (hold) or M    : Lock / unlock mouse look")
         print("  Scroll wheel       : Adjust Free-Cam speed")
