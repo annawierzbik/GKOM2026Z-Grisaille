@@ -1,5 +1,6 @@
 """Shared, OpenGL-free data contract between Track A (render) and Track B (gameplay/ui)."""
 
+from .extras import get_accepted_colors, parse_color
 from .input_state import InputState, WindowControl
 from .scene import (
     CameraState,
@@ -29,4 +30,6 @@ __all__ = [
     "UI2DRenderer",
     "WindowControl",
     "WorldObject",
+    "get_accepted_colors",
+    "parse_color",
 ]

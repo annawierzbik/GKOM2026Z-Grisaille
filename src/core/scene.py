@@ -53,9 +53,15 @@ class CharacterState:
     name: str  # "lucienne", "lady", "ophelia", "L2_horse"
     transform: Transform = field(default_factory=Transform)
     visible: bool = True
+    # Gameplay picks the clip and advances the clock; the renderer only samples it.
     animation: str = "idle"
     animation_time: float = 0.0
     animation_loop: bool = True
+    # Paint state, for characters that are also paintable objects (L2_horse)
+    state: ObjectState = ObjectState.GREY
+    painted_color: Color = Color.NONE
+    highlighted: bool = False
+    extras: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -73,6 +79,8 @@ class LevelScene:
     objects: dict[str, WorldObject] = field(default_factory=dict)
     lights: dict[str, LightObject] = field(default_factory=dict)
     colliders: dict[str, CollisionMesh] = field(default_factory=dict)
+    # Static walkable terrain (COL_* only contains walls and blockers)
+    ground: dict[str, CollisionMesh] = field(default_factory=dict)
     triggers: dict[str, TriggerZone] = field(default_factory=dict)
     # Empty markers: SPAWN, CHECKPOINT_*, LADY_PATROL_*, LADY_LURE
     markers: dict[str, Transform] = field(default_factory=dict)

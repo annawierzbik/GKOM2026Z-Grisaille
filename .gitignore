@@ -17,3 +17,6 @@ __pycache__/
 .vscode/
 .idea/
 Thumbs.db
+
+# Last level reached, for the Continue button
+progress.txt
