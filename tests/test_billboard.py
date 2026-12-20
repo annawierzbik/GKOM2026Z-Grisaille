@@ -61,6 +61,8 @@ class TestPureCPUBillboard:
         for stem in ("grisaille", "billboard", "debug_line", "ui"):
             assert (SHADERS_DIR / f"{stem}.vert").is_file(), stem
             assert (SHADERS_DIR / f"{stem}.frag").is_file(), stem
+        # Phase 4a skinned.vert intentionally shares grisaille.frag.
+        assert (SHADERS_DIR / "skinned.vert").is_file()
 
 
 class TestBillboardAndShadersGPU:
@@ -84,12 +86,14 @@ def assert_no_gl_error(win: Window) -> None:
 
 win = Window(width=320, height=180, visible=False)
 try:
-    # 1. Compile EVERY .vert/.frag pair in shaders/ cleanly under OpenGL 3.3 Core.
+    # 1. Compile EVERY shader program in shaders/ cleanly under OpenGL 3.3 Core.
     stems = sorted(p.stem for p in SHADERS_DIR.glob("*.vert"))
-    assert set(stems) == {"billboard", "debug_line", "grisaille", "ui"}, stems
+    assert set(stems) == {"billboard", "debug_line", "grisaille", "skinned", "ui"}, stems
+    frag_override = {"skinned": "grisaille"}
     for stem in stems:
+        frag_stem = frag_override.get(stem, stem)
         vert_src = (SHADERS_DIR / f"{stem}.vert").read_text(encoding="utf-8")
-        frag_src = (SHADERS_DIR / f"{stem}.frag").read_text(encoding="utf-8")
+        frag_src = (SHADERS_DIR / f"{frag_stem}.frag").read_text(encoding="utf-8")
         prog = win.ctx.program(vertex_shader=vert_src, fragment_shader=frag_src)
         assert_no_gl_error(win)
         prog.release()

@@ -14,6 +14,7 @@ from pyglm import glm
 
 from src.core.scene import LevelScene, LightObject, TriggerZone, WorldObject
 from src.core.types import AABB, CollisionMesh, Color, ObjectState
+from src.render.animator import CharacterRigGPU
 from src.render.glb_loader import CPUMaterial, GPUMaterial, GPUMesh, GPUPrimitive, GPUResources
 
 if TYPE_CHECKING:
@@ -119,6 +120,7 @@ class RenderStats:
     draw_calls: int = 0
     triangles: int = 0
     visible_objects: int = 0
+    skinned_draws: int = 0
     transparent_draws: int = 0
     billboard_draws: int = 0
     debug_lines: int = 0
@@ -128,6 +130,7 @@ class RenderStats:
             "draw_calls": self.draw_calls,
             "triangles": self.triangles,
             "visible_objects": self.visible_objects,
+            "skinned_draws": self.skinned_draws,
             "transparent_draws": self.transparent_draws,
             "billboard_draws": self.billboard_draws,
             "debug_lines": self.debug_lines,
@@ -530,6 +533,9 @@ class Renderer3D:
         grisaille_frag = (shaders_dir / "grisaille.frag").read_text(encoding="utf-8")
         self._grisaille_prog = ctx.program(vertex_shader=grisaille_vert, fragment_shader=grisaille_frag)
 
+        skinned_vert = (shaders_dir / "skinned.vert").read_text(encoding="utf-8")
+        self._skinned_prog = ctx.program(vertex_shader=skinned_vert, fragment_shader=grisaille_frag)
+
         billboard_vert = (shaders_dir / "billboard.vert").read_text(encoding="utf-8")
         billboard_frag = (shaders_dir / "billboard.frag").read_text(encoding="utf-8")
         self._billboard_prog = ctx.program(vertex_shader=billboard_vert, fragment_shader=billboard_frag)
@@ -570,10 +576,11 @@ class Renderer3D:
         aspect_ratio: float,
         *,
         elapsed_time: float = 0.0,
+        character_rigs: dict[str, CharacterRigGPU] | None = None,
         debug_overlay: DebugOverlayFlags | None = None,
         selected_object_name: str | None = None,
     ) -> RenderStats:
-        """Render the current `LevelScene` state, highlight rings, and optional `F1` debug overlay."""
+        """Render the current `LevelScene` state, skinned characters, highlight rings, and optional `F1` debug."""
         import moderngl
 
         ctx = self._ctx
@@ -595,18 +602,30 @@ class Renderer3D:
 
         level_sat = max(0.0, min(1.0, float(scene.level_saturation)))
 
+        def bind_frame_uniforms(target_prog: moderngl.Program) -> None:
+            target_prog["u_view"].write(view.to_bytes())
+            target_prog["u_proj"].write(proj.to_bytes())
+            target_prog["u_camera_pos"].write(cam.position.to_bytes())
+            target_prog["u_base_color_tex"].value = 0
+            target_prog["u_emissive_tex"].value = 1
+            target_prog["u_level_saturation"].value = level_sat
+
         prog = self._grisaille_prog
-        prog["u_view"].write(view.to_bytes())
-        prog["u_proj"].write(proj.to_bytes())
-        prog["u_camera_pos"].write(cam.position.to_bytes())
-        prog["u_base_color_tex"].value = 0
-        prog["u_emissive_tex"].value = 1
-        prog["u_level_saturation"].value = level_sat
+        bind_frame_uniforms(prog)
+        skinned_uniforms_bound = False
+
+        def ensure_skinned_frame_uniforms() -> None:
+            nonlocal skinned_uniforms_bound
+            if not skinned_uniforms_bound:
+                bind_frame_uniforms(self._skinned_prog)
+                skinned_uniforms_bound = True
 
         cull_enabled = False
         ctx.disable(moderngl.CULL_FACE)
 
-        transparent_queue: list[tuple[float, glm.mat4, GPUPrimitive, GPUMaterial, _DrawShadingState]] = []
+        transparent_queue: list[
+            tuple[float, moderngl.Program, glm.mat4, GPUPrimitive, GPUMaterial, _DrawShadingState, bytes | None]
+        ] = []
 
         def set_cull(double_sided: bool) -> None:
             nonlocal cull_enabled
@@ -619,42 +638,48 @@ class Renderer3D:
                 cull_enabled = want_cull
 
         def draw_primitive(
+            target_prog: moderngl.Program,
             model: glm.mat4,
             prim: GPUPrimitive,
             mat: GPUMaterial,
             shading: _DrawShadingState,
+            *,
+            bone_bytes: bytes | None = None,
         ) -> None:
             cpu_mat = mat.cpu
             set_cull(cpu_mat.double_sided)
 
-            prog["u_model"].write(model.to_bytes())
-            prog["u_uv_offset"].value = shading.uv_offset
-            prog["u_base_color_factor"].value = cpu_mat.base_color_factor
-            prog["u_emissive_color"].value = cpu_mat.effective_emissive
-            prog["u_alpha_cutoff"].value = cpu_mat.alpha_cutoff if cpu_mat.alpha_mode == "MASK" else -1.0
+            if bone_bytes is not None:
+                target_prog["u_bones"].write(bone_bytes)
 
-            prog["u_object_state"].value = shading.object_state
-            prog["u_paint_color"].value = shading.paint_color
-            prog["u_apply_paint_tint"].value = 1 if shading.apply_paint_tint else 0
-            prog["u_paint_emissive"].value = shading.paint_emissive
-            prog["u_is_color_interactive"].value = 1 if shading.is_color_interactive else 0
-            prog["u_preserve_color"].value = 1 if shading.preserve_color else 0
+            target_prog["u_model"].write(model.to_bytes())
+            target_prog["u_uv_offset"].value = shading.uv_offset
+            target_prog["u_base_color_factor"].value = cpu_mat.base_color_factor
+            target_prog["u_emissive_color"].value = cpu_mat.effective_emissive
+            target_prog["u_alpha_cutoff"].value = cpu_mat.alpha_cutoff if cpu_mat.alpha_mode == "MASK" else -1.0
+
+            target_prog["u_object_state"].value = shading.object_state
+            target_prog["u_paint_color"].value = shading.paint_color
+            target_prog["u_apply_paint_tint"].value = 1 if shading.apply_paint_tint else 0
+            target_prog["u_paint_emissive"].value = shading.paint_emissive
+            target_prog["u_is_color_interactive"].value = 1 if shading.is_color_interactive else 0
+            target_prog["u_preserve_color"].value = 1 if shading.preserve_color else 0
 
             if mat.base_color_tex is not None:
                 mat.base_color_tex.use(location=0)
-                prog["u_has_base_color_tex"].value = 1
+                target_prog["u_has_base_color_tex"].value = 1
             else:
                 self._white_tex.use(location=0)
-                prog["u_has_base_color_tex"].value = 0
+                target_prog["u_has_base_color_tex"].value = 0
 
             if mat.emissive_tex is not None:
                 mat.emissive_tex.use(location=1)
-                prog["u_has_emissive_tex"].value = 1
+                target_prog["u_has_emissive_tex"].value = 1
             else:
                 self._white_tex.use(location=1)
-                prog["u_has_emissive_tex"].value = 0
+                target_prog["u_has_emissive_tex"].value = 0
 
-            vao = prim.get_vao(ctx, prog)
+            vao = prim.get_vao(ctx, target_prog)
             vao.render(moderngl.TRIANGLES)
             stats.draw_calls += 1
             stats.triangles += prim.index_count // 3
@@ -680,28 +705,47 @@ class Renderer3D:
                 )
                 if mat.cpu.alpha_mode == "BLEND":
                     dist_sq = float(glm.length2(center_world - cam.position))
-                    transparent_queue.append((dist_sq, model, prim, mat, shading))
+                    transparent_queue.append((dist_sq, prog, model, prim, mat, shading, None))
                 else:
-                    draw_primitive(model, prim, mat, shading)
+                    draw_primitive(prog, model, prim, mat, shading)
+
+        char_shading = _DrawShadingState(
+            uv_offset=(0.0, 0.0),
+            object_state=1,
+            paint_color=(1.0, 1.0, 1.0),
+            apply_paint_tint=False,
+            paint_emissive=0.0,
+            is_color_interactive=False,
+            preserve_color=True,
+        )
 
         def submit_character_mesh(mesh: GPUMesh, model: glm.mat4, center_world: glm.vec3) -> None:
             # Characters (Lucienne, Lady, Ophelia with red poppies, L2_horse) keep their native colors.
-            char_shading = _DrawShadingState(
-                uv_offset=(0.0, 0.0),
-                object_state=1,
-                paint_color=(1.0, 1.0, 1.0),
-                apply_paint_tint=False,
-                paint_emissive=0.0,
-                is_color_interactive=False,
-                preserve_color=True,
-            )
             for prim in mesh.primitives:
                 mat = resources.get_material(prim.material_index)
                 if mat.cpu.alpha_mode == "BLEND":
                     dist_sq = float(glm.length2(center_world - cam.position))
-                    transparent_queue.append((dist_sq, model, prim, mat, char_shading))
+                    transparent_queue.append((dist_sq, prog, model, prim, mat, char_shading, None))
                 else:
-                    draw_primitive(model, prim, mat, char_shading)
+                    draw_primitive(prog, model, prim, mat, char_shading)
+
+        def submit_skinned_character(
+            rig: CharacterRigGPU,
+            model: glm.mat4,
+            center_world: glm.vec3,
+            bone_bytes: bytes,
+        ) -> None:
+            ensure_skinned_frame_uniforms()
+            for prim in rig.mesh.primitives:
+                mat = rig.get_material(prim.material_index)
+                if mat.cpu.alpha_mode == "BLEND":
+                    dist_sq = float(glm.length2(center_world - cam.position))
+                    transparent_queue.append(
+                        (dist_sq, self._skinned_prog, model, prim, mat, char_shading, bone_bytes)
+                    )
+                else:
+                    draw_primitive(self._skinned_prog, model, prim, mat, char_shading, bone_bytes=bone_bytes)
+                    stats.skinned_draws += 1
 
         # --- Pass 1: Opaque & MASK WorldObjects ---
         for obj in scene.objects.values():
@@ -719,10 +763,22 @@ class Renderer3D:
             stats.visible_objects += 1
             submit_world_object(obj, gpu_mesh, model, center)
 
-        # --- Pass 1b: Embedded characters (bind-pose render until Phase 4 skinning) ---
+        # --- Pass 1b: Skinned character rigs (Phase 4a: Lucienne) + embedded bind-pose characters ---
         for char in scene.characters.values():
             if not char.visible:
                 continue
+            rig = character_rigs.get(char.name) if character_rigs is not None else None
+            if rig is not None and rig.mesh.primitives:
+                bone_bytes = rig.skeleton.evaluate_bone_bytes(
+                    char.animation,
+                    char.animation_time,
+                    loop=char.animation_loop,
+                )
+                model = char.transform.matrix() * glm.inverse(rig.skeleton.initial_root_matrix)
+                stats.visible_objects += 1
+                submit_skinned_character(rig, model, char.transform.position, bone_bytes)
+                continue
+
             char_ref = resources.character_meshes.get(char.name)
             if char_ref is None:
                 continue
@@ -739,9 +795,11 @@ class Renderer3D:
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
             ctx.depth_mask = False
-            for _dist_sq, model, prim, mat, shading in transparent_queue:
-                draw_primitive(model, prim, mat, shading)
+            for _dist_sq, target_prog, model, prim, mat, shading, bone_bytes in transparent_queue:
+                draw_primitive(target_prog, model, prim, mat, shading, bone_bytes=bone_bytes)
                 stats.transparent_draws += 1
+                if bone_bytes is not None:
+                    stats.skinned_draws += 1
             ctx.depth_mask = True
             ctx.disable(moderngl.BLEND)
 
@@ -777,6 +835,7 @@ class Renderer3D:
         self._white_tex.release()
         self._line_prog.release()
         self._billboard_prog.release()
+        self._skinned_prog.release()
         self._grisaille_prog.release()
 
     # --- Internal helpers ---

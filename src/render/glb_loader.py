@@ -165,6 +165,8 @@ class CPUPrimitive:
     has_uvs: bool = False
     has_vertex_colors: bool = False
     is_skinned: bool = False
+    joints: np.ndarray | None = None  # (N, 4) uint16 joint indices into skin.joints
+    weights: np.ndarray | None = None  # (N, 4) float32 normalized bone weights
 
 
 @dataclass
@@ -247,6 +249,7 @@ class GPUPrimitive:
     material_index: int | None
     vertex_count: int
     index_count: int
+    skin_vbo: moderngl.Buffer | None = None
     _vaos: dict[int, moderngl.VertexArray] = field(default_factory=dict, repr=False)
 
     def get_vao(
@@ -260,8 +263,8 @@ class GPUPrimitive:
         if vao is not None:
             return vao
 
-        # Vertex buffer layout: 3f pos (loc 0), 3f normal (loc 1), 2f uv (loc 2), 3f color (loc 3).
-        # Skip unused attributes cleanly with ModernGL padding ('3x4', '2x4') if a shader omits them.
+        # Primary vertex buffer layout: 3f pos (loc 0), 3f normal (loc 1), 2f uv (loc 2), 3f color (loc 3).
+        # Skip unused attributes cleanly with ModernGL padding ('12x', '8x') if a shader omits them.
         slots: list[tuple[str, str, str]] = [
             ("in_position", "3f", "12x"),
             ("in_normal", "3f", "12x"),
@@ -277,9 +280,33 @@ class GPUPrimitive:
             else:
                 fmt_parts.append(pad)
 
+        content: list[tuple[Any, ...]] = [(self.vbo, " ".join(fmt_parts), *attr_names)]
+
+        # Optional skeletal skinning buffer layout: 4i joints (loc 4), 4f weights (loc 5).
+        needs_joints = "in_joints" in program
+        needs_weights = "in_weights" in program
+        if needs_joints or needs_weights:
+            if self.skin_vbo is None:
+                raise ValueError(
+                    "Shader requires skinning attributes (in_joints/in_weights), but primitive has no skin_vbo."
+                )
+            skin_fmt: list[str] = []
+            skin_attrs: list[str] = []
+            if needs_joints:
+                skin_fmt.append("4i")
+                skin_attrs.append("in_joints")
+            else:
+                skin_fmt.append("16x")
+            if needs_weights:
+                skin_fmt.append("4f")
+                skin_attrs.append("in_weights")
+            else:
+                skin_fmt.append("16x")
+            content.append((self.skin_vbo, " ".join(skin_fmt), *skin_attrs))
+
         vao = ctx.vertex_array(
             program,
-            [(self.vbo, " ".join(fmt_parts), *attr_names)],
+            content,
             index_buffer=self.ibo,
             index_element_size=4,
         )
@@ -290,6 +317,8 @@ class GPUPrimitive:
         for vao in self._vaos.values():
             vao.release()
         self._vaos.clear()
+        if self.skin_vbo is not None:
+            self.skin_vbo.release()
         self.ibo.release()
         self.vbo.release()
 
@@ -493,6 +522,20 @@ def pack_primitive_vertices(prim: CPUPrimitive) -> np.ndarray:
     return np.ascontiguousarray(packed, dtype=np.float32)
 
 
+_SKIN_VERTEX_DTYPE = np.dtype([("joints", "<i4", 4), ("weights", "<f4", 4)])
+
+
+def pack_skin_vertices(joints: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Pack `(N, 4)` joints and `(N, 4)` weights into a contiguous 32-byte/vertex buffer (`4i 4f`)."""
+    n = len(joints)
+    if len(weights) != n:
+        raise ValueError(f"Mismatched skin vertex counts: joints={n}, weights={len(weights)}")
+    packed = np.empty(n, dtype=_SKIN_VERTEX_DTYPE)
+    packed["joints"] = np.asarray(joints, dtype=np.int32)
+    packed["weights"] = np.asarray(weights, dtype=np.float32)
+    return np.ascontiguousarray(packed)
+
+
 def _read_accessor(gltf: pygltflib.GLTF2, blob: bytes, accessor_index: int) -> np.ndarray:
     """Decode a glTF accessor into a contiguous NumPy array (supports byteStride & normalization)."""
     acc = gltf.accessors[accessor_index]
@@ -693,13 +736,26 @@ def _load_meshes(gltf: pygltflib.GLTF2, blob: bytes) -> list[CPUMesh]:
             else:
                 colors = np.ones((num_verts, 3), dtype=np.float32)
 
+            joints: np.ndarray | None = None
+            weights: np.ndarray | None = None
+            if attrs.JOINTS_0 is not None and attrs.WEIGHTS_0 is not None:
+                joints = _read_accessor(gltf, blob, attrs.JOINTS_0).astype(np.uint16, copy=False)
+                weights = _read_accessor(gltf, blob, attrs.WEIGHTS_0).astype(np.float32, copy=False)
+                weight_sums = weights.sum(axis=1, keepdims=True)
+                # Guard against 0/0 RuntimeWarning in np.where if any vertex has zero total weight.
+                safe_sums = np.where(weight_sums > 1e-5, weight_sums, 1.0)
+                weights = np.where(weight_sums > 1e-5, weights / safe_sums, weights)
+            is_skinned = joints is not None
+
             if attrs.NORMAL is not None:
                 # Preserve exact split normals from glTF without welding or smoothing.
                 normals = _read_accessor(gltf, blob, attrs.NORMAL).astype(np.float32, copy=False)
             else:
+                if joints is not None and weights is not None:
+                    tri_idx = indices.reshape(-1, 3)
+                    joints = joints[tri_idx].reshape(-1, 4)
+                    weights = weights[tri_idx].reshape(-1, 4)
                 positions, normals, uvs, colors, indices = compute_flat_normals(positions, indices, uvs, colors)
-
-            is_skinned = attrs.JOINTS_0 is not None and attrs.WEIGHTS_0 is not None
 
             cpu_prims.append(
                 CPUPrimitive(
@@ -712,6 +768,8 @@ def _load_meshes(gltf: pygltflib.GLTF2, blob: bytes) -> list[CPUMesh]:
                     has_uvs=has_uvs,
                     has_vertex_colors=has_vertex_colors,
                     is_skinned=is_skinned,
+                    joints=np.ascontiguousarray(joints, dtype=np.uint16) if joints is not None else None,
+                    weights=np.ascontiguousarray(weights, dtype=np.float32) if weights is not None else None,
                 )
             )
             all_positions.append(positions)
@@ -1099,11 +1157,15 @@ def _apply_sampler_settings(
         tex.filter = (min_f, mag)
 
 
-def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPUResources:
-    """Upload deduplicated CPU meshes and embedded textures to ModernGL VRAM buffers."""
-    # Map image_index -> preferred sampler (from the first material referencing it).
+def upload_materials_and_textures(
+    ctx: moderngl.Context,
+    images: list[CPUImage],
+    materials: list[CPUMaterial],
+    samplers: list[CPUSampler],
+) -> tuple[list[moderngl.Texture], list[GPUMaterial], GPUMaterial]:
+    """Upload decoded `CPUImage`s once and build linked `GPUMaterial`s plus a default fallback."""
     image_samplers: dict[int, CPUSampler] = {}
-    for mat in loaded.materials:
+    for mat in materials:
         for img_idx, samp_idx in (
             (mat.base_color_texture, mat.base_color_sampler),
             (mat.normal_texture, mat.normal_sampler),
@@ -1113,14 +1175,13 @@ def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPURes
                 img_idx is not None
                 and img_idx not in image_samplers
                 and samp_idx is not None
-                and 0 <= samp_idx < len(loaded.samplers)
+                and 0 <= samp_idx < len(samplers)
             ):
-                image_samplers[img_idx] = loaded.samplers[samp_idx]
+                image_samplers[img_idx] = samplers[samp_idx]
 
-    # 1. Upload unique embedded images once.
     gpu_textures: list[moderngl.Texture] = []
     tex_by_image: dict[int, moderngl.Texture] = {}
-    for img in loaded.images:
+    for img in images:
         if img.rgba_bytes is None:
             raise ValueError(
                 f"Image {img.name!r} has no decoded RGBA bytes — load with decode_images=True before GPU upload."
@@ -1130,9 +1191,8 @@ def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPURes
         gpu_textures.append(tex)
         tex_by_image[img.index] = tex
 
-    # 2. Build GPUMaterial list linking textures.
     gpu_materials: list[GPUMaterial] = []
-    for mat in loaded.materials:
+    for mat in materials:
         gpu_materials.append(
             GPUMaterial(
                 cpu=mat,
@@ -1155,8 +1215,50 @@ def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPURes
             double_sided=True,
         )
     )
+    return gpu_textures, gpu_materials, default_material
 
-    # 3. Upload unique referenced meshes once (skipping COL_* geometry never drawn as triangles).
+
+def upload_cpu_mesh_to_gpu(ctx: moderngl.Context, cpu_mesh: CPUMesh) -> GPUMesh:
+    """Upload a single `CPUMesh` (including optional skinning `skin_vbo`) to ModernGL VRAM."""
+    gpu_prims: list[GPUPrimitive] = []
+    for prim in cpu_mesh.primitives:
+        if prim.positions.size == 0 or prim.indices.size == 0:
+            continue
+        packed = pack_primitive_vertices(prim)
+        vbo = ctx.buffer(packed.tobytes())
+        ibo = ctx.buffer(np.ascontiguousarray(prim.indices, dtype=np.uint32).tobytes())
+        skin_vbo: moderngl.Buffer | None = None
+        if prim.joints is not None and prim.weights is not None:
+            skin_packed = pack_skin_vertices(prim.joints, prim.weights)
+            skin_vbo = ctx.buffer(skin_packed.tobytes())
+        gpu_prims.append(
+            GPUPrimitive(
+                vbo=vbo,
+                ibo=ibo,
+                material_index=prim.material_index,
+                vertex_count=len(prim.positions),
+                index_count=len(prim.indices),
+                skin_vbo=skin_vbo,
+            )
+        )
+    return GPUMesh(
+        index=cpu_mesh.index,
+        name=cpu_mesh.name,
+        primitives=gpu_prims,
+        local_aabb=cpu_mesh.local_aabb,
+    )
+
+
+def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPUResources:
+    """Upload deduplicated CPU meshes and embedded textures to ModernGL VRAM buffers."""
+    gpu_textures, gpu_materials, default_material = upload_materials_and_textures(
+        ctx,
+        loaded.images,
+        loaded.materials,
+        loaded.samplers,
+    )
+
+    # Upload unique referenced meshes once (skipping COL_* geometry never drawn as triangles).
     referenced_meshes: set[int] = set(loaded.object_meshes.values())
     referenced_meshes.update(g.mesh_index for g in loaded.glow_meshes.values())
     referenced_meshes.update(v.mesh_index for v in loaded.variants.values())
@@ -1164,31 +1266,17 @@ def upload_level_to_gpu(ctx: moderngl.Context, loaded: LoadedLevelCPU) -> GPURes
 
     gpu_meshes: list[GPUMesh] = []
     for cpu_mesh in loaded.meshes:
-        gpu_prims: list[GPUPrimitive] = []
         if cpu_mesh.index in referenced_meshes:
-            for prim in cpu_mesh.primitives:
-                if prim.positions.size == 0 or prim.indices.size == 0:
-                    continue
-                packed = pack_primitive_vertices(prim)
-                vbo = ctx.buffer(packed.tobytes())
-                ibo = ctx.buffer(np.ascontiguousarray(prim.indices, dtype=np.uint32).tobytes())
-                gpu_prims.append(
-                    GPUPrimitive(
-                        vbo=vbo,
-                        ibo=ibo,
-                        material_index=prim.material_index,
-                        vertex_count=len(prim.positions),
-                        index_count=len(prim.indices),
-                    )
+            gpu_meshes.append(upload_cpu_mesh_to_gpu(ctx, cpu_mesh))
+        else:
+            gpu_meshes.append(
+                GPUMesh(
+                    index=cpu_mesh.index,
+                    name=cpu_mesh.name,
+                    primitives=[],
+                    local_aabb=cpu_mesh.local_aabb,
                 )
-        gpu_meshes.append(
-            GPUMesh(
-                index=cpu_mesh.index,
-                name=cpu_mesh.name,
-                primitives=gpu_prims,
-                local_aabb=cpu_mesh.local_aabb,
             )
-        )
 
     return GPUResources(
         level_id=loaded.level_id,
