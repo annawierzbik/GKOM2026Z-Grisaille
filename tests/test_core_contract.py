@@ -1,5 +1,6 @@
 """Unit tests verifying the shared src/core data contract."""
 
+import subprocess
 import sys
 
 import numpy as np
@@ -21,9 +22,18 @@ from src.core import (
 
 
 def test_core_has_no_opengl_dependencies() -> None:
-    # Importing src.core must never pull moderngl or glfw into the process.
-    assert "moderngl" not in sys.modules
-    assert "glfw" not in sys.modules
+    # Importing src.core in a fresh interpreter must never pull moderngl or glfw.
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, src.core; assert 'moderngl' not in sys.modules; assert 'glfw' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_color_classification() -> None:
