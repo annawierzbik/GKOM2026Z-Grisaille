@@ -1,7 +1,5 @@
 """Grisaille entry point: connects the window and the renderers with the game flow.
 
-Until Track A draws Lucienne's model, the player is shown as a wireframe box.
-
 Usage: python -m src.main            start from the menu
        python -m src.main L2         jump straight into a level (L1, L2, L3, F)
 """
@@ -12,8 +10,9 @@ import argparse
 
 from pyglm import glm
 
-from src.core import AABB, WorldObject
+from src.core import AABB, LevelScene, WorldObject
 from src.level_loading import load_level
+from src.render.animator import CHARACTER_GLB_PATHS, CharacterRigGPU, load_character_glb
 from src.render.glb_loader import LEVEL_GLB_PATHS, REPO_ROOT, GPUResources
 from src.render.renderer3d import DebugOverlayFlags, Renderer3D
 from src.render.ui_renderer import UIRenderer
@@ -35,6 +34,7 @@ class App:
         self.renderer = Renderer3D(self.window.ctx)
         self.ui = UIRenderer(self.window.ctx)
         self.resources: GPUResources | None = None
+        self.character_rigs: dict[str, CharacterRigGPU] = {}
         self.flow = Flow(Progress(_PROGRESS_FILE if save_progress else None), level_id)
         self._box = WorldObject(_PLAYER_BOX)
         self._elapsed = 0.0
@@ -72,7 +72,15 @@ class App:
         scene, self.resources = load_level(self.window.ctx, level_id)
         scene.objects[_PLAYER_BOX] = self._box
         self.flow.level_loaded(scene)
+        self._ensure_character_rigs(scene)
         self.window.tick()
+
+    def _ensure_character_rigs(self, scene: LevelScene) -> None:
+        for name in scene.characters:
+            if name not in self.character_rigs and name in CHARACTER_GLB_PATHS:
+                path = CHARACTER_GLB_PATHS[name]
+                if path.is_file():
+                    self.character_rigs[name] = load_character_glb(self.window.ctx, path, name=name)
 
     def draw(self) -> None:
         if self.window.is_minimized:
@@ -89,24 +97,30 @@ class App:
         top = half + glm.vec3(0.0, body.height, 0.0)
         self._box.aabb = AABB(body.position - half, body.position + top)
         debug = self._show_debug
+        show_box = debug or "lucienne" not in self.character_rigs
         self.renderer.render(
             self.flow.session.scene,
             self.resources,
             self.window.aspect_ratio,
             elapsed_time=self._elapsed,
+            character_rigs=self.character_rigs,
             debug_overlay=DebugOverlayFlags(
-                enabled=True,
+                enabled=show_box,
                 show_colliders=debug,
                 show_triggers=debug,
                 show_markers=debug,
                 show_lights=debug,
+                show_selected_aabb=show_box,
             ),
-            selected_object_name=_PLAYER_BOX,
+            selected_object_name=_PLAYER_BOX if show_box else None,
         )
 
     def close(self) -> None:
         if self.resources is not None:
             self.resources.release()
+        for rig in self.character_rigs.values():
+            rig.release()
+        self.character_rigs.clear()
         self.ui.release()
         self.renderer.release()
         self.window.close()
